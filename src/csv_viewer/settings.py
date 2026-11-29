@@ -13,6 +13,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QSettings
 
+from .coloring import ColorRule, rules_from_json, rules_to_json
 from .column_sets import ColumnSet, sets_from_json, sets_to_json
 
 ORGANIZATION = "csv_viewer"
@@ -81,6 +82,12 @@ class AppSettings:
         except ValueError:
             return DEFAULT_CACHE_LIMIT_MB
         return max(MIN_CACHE_LIMIT_MB, value)
+
+    def color_rules(self) -> list[ColorRule]:
+        return rules_from_json(str(self._s.value("color_rules", "[]")))
+
+    def set_color_rules(self, rules: list[ColorRule]) -> None:
+        self._s.setValue("color_rules", rules_to_json(rules))
 
     def column_sets(self) -> list[ColumnSet]:
         return sets_from_json(str(self._s.value("column_sets", "[]")))

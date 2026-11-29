@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from PySide6.QtCore import QPoint, Qt, QTimer
-from PySide6.QtGui import QAction, QIntValidator, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QColor, QIntValidator, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
+    QColorDialog,
     QComboBox,
     QFileDialog,
     QInputDialog,
@@ -24,6 +25,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .color_rules_dialog import DEFAULT_RULE_COLOR, ColorRulesDialog, color_icon
+from .coloring import ColorRule
 from .column_sets import MAX_SHORTCUT_SETS, ColumnSet, find_by_name, matching_set
 from .column_sets_dialog import ColumnSetsDialog, describe_columns
 from .frozen_view import FrozenTableWidget
@@ -57,6 +60,8 @@ class TabState:
     scroll: tuple[int, int] = (0, 0)
     widths: dict[int, int] | None = None
     last_used: int = 0  # 最後に表示した順番（大きいほど最近）
+    # 手でつけた行の色（元の行番号 → "#rrggbb"）。メモリにだけ持ち、再読み込みで消える。
+    manual_colors: dict[int, str] = field(default_factory=dict)
 
     @property
     def cell_count(self) -> int:
@@ -82,6 +87,8 @@ class MainWindow(QMainWindow):
         self.states: list[TabState] = []
         self._current: TabState | None = None
         self._use_counter = 0
+        self._last_row_color: str | None = None
+        self.color_rules: list[ColorRule] = self.settings.color_rules()
         self.max_cached_cells = self.settings.cache_limit_mb * 1_000_000 // BYTES_PER_CELL
 
         self.setWindowTitle(APP_TITLE)
@@ -147,6 +154,12 @@ class MainWindow(QMainWindow):
         toolbar.addAction(self.manage_sets_action)
         toolbar.addSeparator()
 
+        self.color_rules_action = QAction("色のルール…", self)
+        self.color_rules_action.setToolTip("条件に当てはまる行に色をつけるルールを編集する")
+        self.color_rules_action.triggered.connect(self.edit_color_rules)
+        toolbar.addAction(self.color_rules_action)
+        toolbar.addSeparator()
+
         toolbar.addWidget(QLabel(" フィルタ: "))
         self.filter_edit = QLineEdit(self)
         self.filter_edit.setClearButtonEnabled(True)
@@ -189,6 +202,7 @@ class MainWindow(QMainWindow):
         self.table = FrozenTableWidget(self)
         self.table.headerClicked.connect(self._on_header_clicked)
         self.table.headerContextMenuRequested.connect(self._on_header_menu)
+        self.table.extend_cell_menu = self._add_row_color_actions
 
         self.stack = QStackedWidget(self)
         self.stack.addWidget(self.placeholder)
@@ -272,6 +286,7 @@ class MainWindow(QMainWindow):
             else:
                 state.entry = entry
                 state.discard_data()
+                state.manual_colors.clear()  # 手でつけた色は再読み込みで消す
             states.append(state)
         for removed in old.values():
             removed.discard_data()
@@ -391,7 +406,13 @@ class MainWindow(QMainWindow):
             data = TableData(result.rows, result.column_count)
             if state.sort_column is not None and state.sort_column >= data.column_count:
                 state.sort_column = None
-            model = CsvTableModel(data, self._priority(), self)
+            model = CsvTableModel(
+                data,
+                self._priority(),
+                self,
+                rules=self.color_rules,
+                manual_colors=state.manual_colors,
+            )
             model.set_view_state(state.sort_column, state.sort_descending, state.filter_text)
             state.model = model
 
@@ -593,6 +614,69 @@ class MainWindow(QMainWindow):
         menu.addSeparator()
         menu.addAction("列の並び…", self.edit_column_order)
         menu.exec(global_pos)
+
+    # ---- 行の色 ----
+
+    def _add_row_color_actions(self, menu: QMenu, view_rows: list[int]) -> None:
+        count = len(view_rows)
+        target = f"{count} 行" if count > 1 else "この行"
+        if self._last_row_color:
+            last = self._last_row_color
+            menu.addAction(
+                color_icon(last), f"{target}を前回の色で塗る", lambda: self.color_rows(view_rows, last)
+            )
+        menu.addAction(f"{target}に色をつける…", lambda: self._choose_row_color(view_rows))
+        state = self._current
+        model = state.model if state else None
+        has_manual = model is not None and any(
+            model.source_row(r) in model.manual_colors for r in view_rows
+        )
+        remove = menu.addAction(f"{target}の手動の色を外す", lambda: self.color_rows(view_rows, None))
+        remove.setEnabled(has_manual)
+        clear_all = menu.addAction("このタブの手動の色をすべて外す", self.clear_manual_colors)
+        clear_all.setEnabled(bool(model is not None and model.manual_colors))
+
+    def _choose_row_color(self, view_rows: list[int]) -> None:
+        initial = QColor(self._last_row_color or DEFAULT_RULE_COLOR)
+        color = QColorDialog.getColor(initial, self, "行の色を選ぶ")
+        if color.isValid():
+            self.color_rows(view_rows, color.name())
+
+    def color_rows(self, view_rows: list[int], color: str | None) -> None:
+        """表示上の行に色をつける（None で外す）。手でつけた色はルールの色より優先。"""
+        state = self._current
+        if state is None or state.model is None:
+            return
+        model = state.model
+        for view_row in view_rows:
+            source = model.source_row(view_row)
+            if color is None:
+                state.manual_colors.pop(source, None)
+            else:
+                state.manual_colors[source] = color
+        if color is not None:
+            self._last_row_color = color
+        model.refresh_colors()
+
+    def clear_manual_colors(self) -> None:
+        state = self._current
+        if state is not None and state.model is not None:
+            state.manual_colors.clear()
+            state.model.refresh_colors()
+
+    def edit_color_rules(self) -> None:
+        state = self._current
+        columns = state.model.table.columns if state and state.model else []
+        dialog = ColorRulesDialog(self.color_rules, columns, self)
+        if dialog.exec():
+            self.set_color_rules(dialog.rules())
+
+    def set_color_rules(self, rules: list[ColorRule]) -> None:
+        self.color_rules = rules
+        self.settings.set_color_rules(rules)
+        for state in self.states:
+            if state.model is not None:
+                state.model.set_rules(rules)
 
     # ---- ステータス ----
 

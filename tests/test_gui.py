@@ -246,6 +246,68 @@ def test_cache_limit_setting(tmp_path):
     assert AppSettings(qs).cache_limit_mb == 100
 
 
+def background(window, view_row):
+    from PySide6.QtCore import Qt
+
+    brush = window.table.model().index(view_row, 0).data(Qt.ItemDataRole.BackgroundRole)
+    return brush.color().name() if brush is not None else None
+
+
+def test_color_rules_apply_to_all_tabs_and_persist(window, folder):
+    from csv_viewer.coloring import ColorRule, Condition
+
+    window.open_folder(folder)
+    window.set_color_rules([ColorRule("大阪", "#ffcc00", [Condition("city", "equals", "osaka")])])
+    assert [background(window, r) for r in range(3)] == [None, "#ffcc00", None]
+    assert window.settings.color_rules()[0].name == "大阪"
+
+    window._on_header_clicked(window.table.model().view_column(4))  # ソートしても色は行に付いていく
+    names = [window.table.model().cell_text(r, 2) for r in range(3)]
+    assert background(window, names.index("alice")) == "#ffcc00"
+
+    window.tab_bar.setCurrentIndex(1)  # 別タブ（大阪の行なし）
+    assert background(window, 0) is None
+
+
+def test_manual_colors_win_over_rules_and_clear_on_reload(window, folder):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QMenu
+
+    from csv_viewer.coloring import ColorRule, Condition
+
+    window.open_folder(folder)
+    window.set_color_rules([ColorRule("全部", "#cccccc", [Condition("id", "not_empty")])])
+    window.color_rows([0, 2], "#ff0000")
+    assert [background(window, r) for r in range(3)] == ["#ff0000", "#cccccc", "#ff0000"]
+    fg = window.table.model().index(0, 0).data(Qt.ItemDataRole.ForegroundRole)
+    assert fg.color().name() == "#ffffff"  # 濃い背景には白い文字
+
+    menu = QMenu()
+    window._add_row_color_actions(menu, [0])
+    texts = [a.text() for a in menu.actions()]
+    assert "この行を前回の色で塗る" in texts and "この行の手動の色を外す" in texts
+
+    window.color_rows([2], None)
+    assert background(window, 2) == "#cccccc"
+
+    window.tab_bar.setCurrentIndex(1)
+    window.tab_bar.setCurrentIndex(0)  # タブを移っても残る
+    assert background(window, 0) == "#ff0000"
+
+    window.reload()
+    assert background(window, 0) == "#cccccc"
+
+
+def test_manual_colors_survive_cache_eviction(window, folder):
+    window.max_cached_cells = 1
+    window.open_folder(folder)
+    window.color_rows([1], "#00ff00")
+    window.tab_bar.setCurrentIndex(1)
+    assert window.states[0].result is None  # データは捨てた
+    window.tab_bar.setCurrentIndex(0)
+    assert background(window, 1) == "#00ff00"
+
+
 def test_folder_without_matches_shows_message(window, tmp_path):
     empty = tmp_path / "empty"
     empty.mkdir()

@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from typing import Callable
+
 from PySide6.QtCore import QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
@@ -48,6 +50,8 @@ class FrozenTableWidget(QWidget):
         super().__init__(parent)
         self._model: CsvTableModel | None = None
         self._widths_before_reset: dict[int, int] | None = None
+        # セルの右クリックメニューに項目を足す関数（メニュー, 対象の表示上の行番号）。
+        self.extend_cell_menu: Callable[[QMenu, list[int]], None] | None = None
         self.left = _CopyTableView(self)
         self.right = _CopyTableView(self)
 
@@ -307,7 +311,25 @@ class FrozenTableWidget(QWidget):
         copy_selection.setEnabled(bool(has_selection))
         copy_selection.triggered.connect(self.copy_selection)
         menu.addAction(copy_selection)
+        if self.extend_cell_menu is not None and index.isValid():
+            menu.addSeparator()
+            self.extend_cell_menu(menu, self.rows_for_menu(index.row()))
         menu.exec(view.viewport().mapToGlobal(pos))
+
+    def selected_rows(self) -> list[int]:
+        """選択範囲に含まれる行（表示上の行番号）。"""
+        selection_model = self.left.selectionModel()
+        if selection_model is None:
+            return []
+        rows = set()
+        for selection_range in selection_model.selection():
+            rows.update(range(selection_range.top(), selection_range.bottom() + 1))
+        return sorted(rows)
+
+    def rows_for_menu(self, clicked_row: int) -> list[int]:
+        """右クリックした行が選択範囲内なら選択中の全行、そうでなければその行だけ。"""
+        rows = self.selected_rows()
+        return rows if clicked_row in rows else [clicked_row]
 
     def _on_header_menu(self, header: QHeaderView, pos: QPoint) -> None:
         column = header.logicalIndexAt(pos)

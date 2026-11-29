@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
+from PySide6.QtGui import QBrush, QColor
 
+from .coloring import ColorRule, evaluate_rules, text_color_for
 from .table_data import FIXED_COLUMN_COUNT, TableData, compute_column_order
 
 _TOOLTIP_MIN_LENGTH = 40
@@ -12,6 +14,8 @@ _TOOLTIP_MIN_LENGTH = 40
 _DISPLAY = int(Qt.ItemDataRole.DisplayRole.value)
 _ALIGNMENT = int(Qt.ItemDataRole.TextAlignmentRole.value)
 _TOOLTIP = int(Qt.ItemDataRole.ToolTipRole.value)
+_BACKGROUND = int(Qt.ItemDataRole.BackgroundRole.value)
+_FOREGROUND = int(Qt.ItemDataRole.ForegroundRole.value)
 _ALIGN_RIGHT = int((Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter).value)
 _ALIGN_LEFT = int((Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter).value)
 
@@ -19,7 +23,14 @@ _ALIGN_LEFT = int((Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter).v
 class CsvTableModel(QAbstractTableModel):
     """表示上の行と列（ソート・フィルタ・列の並び替え後）を元のデータに対応づける。"""
 
-    def __init__(self, data: TableData, priority: list[str], parent=None):
+    def __init__(
+        self,
+        data: TableData,
+        priority: list[str],
+        parent=None,
+        rules: list[ColorRule] | None = None,
+        manual_colors: dict[int, str] | None = None,
+    ):
         super().__init__(parent)
         self.table = data
         self.priority = list(priority)
@@ -28,6 +39,36 @@ class CsvTableModel(QAbstractTableModel):
         self.filter_text = ""
         self._column_order = compute_column_order(data.columns, self.priority)
         self._row_order = list(range(data.row_count))
+        # 元の行番号 → 色。手でつけた色（タブの状態と共有）が、ルールの色より優先。
+        self.manual_colors: dict[int, str] = manual_colors if manual_colors is not None else {}
+        self._rule_colors = evaluate_rules(data, rules or [])
+        self._brushes: dict[str, tuple[QBrush, QBrush]] = {}
+
+    # ---- 行の色 ----
+
+    def row_color(self, view_row: int) -> str | None:
+        source = self._row_order[view_row]
+        return self.manual_colors.get(source) or self._rule_colors[source]
+
+    def _brush_pair(self, color: str) -> tuple[QBrush, QBrush]:
+        pair = self._brushes.get(color)
+        if pair is None:
+            pair = (QBrush(QColor(color)), QBrush(QColor(text_color_for(color))))
+            self._brushes[color] = pair
+        return pair
+
+    def set_rules(self, rules: list[ColorRule]) -> None:
+        self._rule_colors = evaluate_rules(self.table, rules)
+        self.refresh_colors()
+
+    def refresh_colors(self) -> None:
+        """色が変わったことを表に知らせる（列幅などはリセットしない）。"""
+        if self.rowCount() and self.columnCount():
+            self.dataChanged.emit(
+                self.index(0, 0),
+                self.index(self.rowCount() - 1, self.columnCount() - 1),
+                [Qt.ItemDataRole.BackgroundRole, Qt.ItemDataRole.ForegroundRole],
+            )
 
     # ---- 表示上の位置と元の位置の変換 ----
 
@@ -92,6 +133,12 @@ class CsvTableModel(QAbstractTableModel):
             if self.table.is_numeric(self._column_order[index.column()]):
                 return _ALIGN_RIGHT
             return _ALIGN_LEFT
+        if role == _BACKGROUND or role == _FOREGROUND:
+            color = self.row_color(index.row())
+            if color is None:
+                return None
+            background, text = self._brush_pair(color)
+            return background if role == _BACKGROUND else text
         if role == _TOOLTIP:
             text = self.cell_text(index.row(), index.column())
             return text if len(text) >= _TOOLTIP_MIN_LENGTH or "\n" in text else None
