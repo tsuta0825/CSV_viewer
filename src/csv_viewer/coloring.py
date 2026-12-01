@@ -10,7 +10,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Callable
 
-from .table_data import TableData, is_blank, to_number
+from .table_data import TableData, find_column, is_blank, to_number
 
 # (演算子, 表示名, 値の数)
 OPERATORS: list[tuple[str, str, int]] = [
@@ -110,9 +110,8 @@ def compile_rules(rules: list[ColorRule], columns: list[str]) -> list[tuple[str,
             continue
         predicates = []
         for condition in rule.conditions:
-            try:
-                index = columns.index(condition.column)
-            except ValueError:
+            index = find_column(columns, condition.column)
+            if index is None:
                 predicates = None
                 break
             predicate = _make_predicate(index, condition)

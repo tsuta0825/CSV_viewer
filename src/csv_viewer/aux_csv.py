@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .loader import check_file_pattern, discover_files, load_csv
-from .table_data import default_column_name, to_number
+from .table_data import clean_header, duplicate_name_warning, find_column, to_number
 
 DEFAULT_ROW_PREFIX = "補"
 
@@ -58,10 +58,7 @@ class AuxTable:
         return len(self.rows)
 
     def column_index(self, name: str) -> int | None:
-        try:
-            return self.columns.index(name)
-        except ValueError:
-            return None
+        return find_column(self.columns, name)
 
 
 def find_aux_files(folder: Path, file_name: str) -> list[Path]:
@@ -80,13 +77,6 @@ def find_aux_files(folder: Path, file_name: str) -> list[Path]:
     return []
 
 
-def header_names(header: list[str], column_count: int) -> list[str]:
-    return [
-        header[i] if i < len(header) and header[i].strip() else default_column_name(i)
-        for i in range(column_count)
-    ]
-
-
 def load_aux(folder: Path, file_name: str) -> AuxTable | None:
     """補助 CSV を読む。見つからなければ None。
 
@@ -103,18 +93,21 @@ def load_aux(folder: Path, file_name: str) -> AuxTable | None:
         warnings.extend(f"{path.name}: {w}" for w in result.warnings)
         if not result.rows:
             continue
-        names = header_names(result.rows[0], result.column_count)
-        for name in names:
-            if name not in columns:
+        names = clean_header(result.rows[0], result.column_count)
+        positions = []
+        for name in names:  # 列名は find_column と同じルールで合わせる（Date と date は同じ列）
+            index = find_column(columns, name)
+            if index is None:
+                index = len(columns)
                 columns.append(name)
-        parts.append((path.name, names, result.rows[1:]))
-    if len(parts) > 1 and any(names != parts[0][1] for _n, names, _r in parts[1:]):
+            positions.append(index)
+        parts.append((path.name, names, result.rows[1:], positions))
+    if len(parts) > 1 and any(p[3] != parts[0][3] for p in parts[1:]):
         warnings.append("補助 CSV のファイルによって列名が違うため、列名を合わせてつなげました")
 
     rows: list[list[str]] = []
     origins: list[tuple[str, int]] = []
-    for name, names, data in parts:
-        positions = [columns.index(n) for n in names]
+    for name, _names, data, positions in parts:
         for number, row in enumerate(data, start=1):
             merged = [""] * len(columns)
             for value, position in zip(row, positions):
@@ -122,6 +115,10 @@ def load_aux(folder: Path, file_name: str) -> AuxTable | None:
                     merged[position] = value
             rows.append(merged)
             origins.append((name, number))
+    for name, names, _data, _positions in parts:
+        duplicate = duplicate_name_warning(names)
+        if duplicate:
+            warnings.append(f"{name}: {duplicate}")
     return AuxTable(columns, rows, origins, [p.name for p in paths], warnings)
 
 

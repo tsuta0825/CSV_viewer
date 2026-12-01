@@ -14,7 +14,13 @@ from PySide6.QtGui import QBrush, QColor
 from .aux_csv import AuxSettings, AuxTable, merge_order
 from .coloring import ColorRule, evaluate_rules, text_color_for
 from .column_names import ColumnNames
-from .table_data import FIXED_COLUMN_COUNT, TableData, compute_column_order
+from .table_data import (
+    FIXED_COLUMN_COUNT,
+    TableData,
+    compute_column_order,
+    find_column,
+    find_columns,
+)
 
 _TOOLTIP_MIN_LENGTH = 40
 
@@ -52,23 +58,12 @@ def show_column_name(name: str) -> str:
     return f'"{name}"' if name != name.strip() else name
 
 
-def find_key_column(columns: list[str], name: str) -> int | None:
-    """キー列の番号。完全一致がなければ、前後の空白と大文字小文字の違いを無視して探す。"""
-    if name in columns:
-        return columns.index(name)
-    folded = name.strip().casefold()
-    for i, column in enumerate(columns):
-        if column.strip().casefold() == folded:
-            return i
-    return None
-
-
 def _resolve_key(columns: list[str], own: str, other: str) -> int | None:
     """own（このファイルのキー列名）で探す。空欄なら相手のキー列名と同じ列、それもなければ 1 列目。"""
     if own:
-        return find_key_column(columns, own)
+        return find_column(columns, own)
     if other:
-        found = find_key_column(columns, other)
+        found = find_column(columns, other)
         if found is not None:
             return found
     return 0
@@ -90,10 +85,10 @@ def build_aux_view(data: TableData, aux: AuxTable, settings: AuxSettings) -> Aux
     if aux_key is None:
         view.problem = f"補助 CSV にキー列 {settings.aux_key} がありません"
         return view
-    hidden = set(settings.hidden_columns)
+    hidden = find_columns(aux.columns, settings.hidden_columns)
     view.main_key, view.aux_key = main_key, aux_key
     view.shown = tuple(
-        j for j, name in enumerate(aux.columns) if j != aux_key and name not in hidden
+        j for j in range(len(aux.columns)) if j != aux_key and j not in hidden
     )
     view.order = tuple(
         merge_order([row[main_key] for row in data.rows], [row[aux_key] for row in aux.rows])

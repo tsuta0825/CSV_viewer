@@ -53,7 +53,7 @@ from .priority_dialog import PriorityDialog
 from .settings import MAX_FONT_SIZE, MIN_FONT_SIZE, AppSettings
 from .settings_dialog import SettingsDialog
 
-from .table_data import FIXED_COLUMN_COUNT, TableData
+from .table_data import FIXED_COLUMN_COUNT, TableData, duplicate_name_warning
 from .table_model import AuxView, CsvTableModel, build_aux_view, show_column_name
 
 DEFAULT_FONT_SIZE = 9  # OS の文字サイズが pt で取れなかったとき
@@ -674,7 +674,10 @@ class MainWindow(QMainWindow):
         self._set_filter_text(state.filter_text)
         self.stack.setCurrentWidget(self.table)
 
-        warnings = state.result.warnings if state.result else []
+        warnings = list(state.result.warnings) if state.result else []
+        duplicate = duplicate_name_warning(state.model.table.columns) if state.model else None
+        if duplicate:
+            warnings.append(duplicate)
         self.warning_label.setText("\n".join(f"⚠ {w}" for w in warnings))
         self.warning_label.setVisible(bool(warnings))
 

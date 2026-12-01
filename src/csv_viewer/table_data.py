@@ -11,6 +11,52 @@ def default_column_name(index: int) -> str:
     return f"列{index + 1}"
 
 
+def clean_header(header: list[str], column_count: int) -> list[str]:
+    """ヘッダー行から列名を作る。前後の空白（全角も）は取り、空欄や足りない分は「列N」。"""
+    names = []
+    for i in range(column_count):
+        name = header[i].strip() if i < len(header) else ""
+        names.append(name or default_column_name(i))
+    return names
+
+
+def find_column(columns: list[str], name: str) -> int | None:
+    """列名 name の列番号。すべての機能で同じルールで探す。
+
+    前後の空白は無視し、完全一致の列を優先、なければ大文字小文字を区別しない一致。
+    当てはまる列が 2 つ以上なら左の列。見つからなければ None。
+    """
+    name = name.strip()
+    if name in columns:
+        return columns.index(name)
+    folded = name.casefold()
+    for i, column in enumerate(columns):
+        if column.casefold() == folded:
+            return i
+    return None
+
+
+def find_columns(columns: list[str], names) -> set[int]:
+    """names のそれぞれを find_column で探した列番号の集まり（見つからない名前は無視）。"""
+    found = set()
+    for name in names:
+        index = find_column(columns, name)
+        if index is not None:
+            found.add(index)
+    return found
+
+
+def duplicate_name_warning(columns: list[str]) -> str | None:
+    """大文字小文字を区別しないと同じになる列名があれば警告の文。"""
+    groups: dict[str, list[str]] = {}
+    for name in columns:
+        groups.setdefault(name.casefold(), []).append(name)
+    same = [" / ".join(names) for names in groups.values() if len(names) > 1]
+    if not same:
+        return None
+    return "同じ扱いになる列名があります（左の列を使います）: " + "、".join(same)
+
+
 def to_number(text: str) -> float | None:
     """数値として読めれば float を返す。'1,234' のような桁区切りも数値として扱う。"""
     value = text.strip().replace(",", "")
@@ -47,11 +93,8 @@ class TableData:
         self.column_count = column_count
         header = raw_rows[0] if raw_rows else []
         self.rows = raw_rows[1:]
-        # 列名が空欄の列や、ヘッダーより列が多い行の分は「列N」と呼ぶ。
-        self.columns = [
-            header[i] if i < len(header) and header[i].strip() else default_column_name(i)
-            for i in range(column_count)
-        ]
+        # 列名の前後の空白は取る。空欄の列や、ヘッダーより列が多い行の分は「列N」と呼ぶ。
+        self.columns = clean_header(header, column_count)
         self._numeric: dict[int, bool] = {}
         self._changes: list[frozenset[int]] | None = None
 
@@ -60,10 +103,7 @@ class TableData:
         return len(self.rows)
 
     def column_index(self, name: str) -> int | None:
-        try:
-            return self.columns.index(name)
-        except ValueError:
-            return None
+        return find_column(self.columns, name)
 
     def is_numeric(self, column: int) -> bool:
         """空欄以外の値がすべて数値として読める列なら True（空欄だけの列は False）。"""
@@ -109,11 +149,11 @@ class TableData:
 
     def compared_columns(self, excluded: Iterable[str]) -> list[int]:
         """変化を比べる列（元の列番号）。固定列と、除外リストの列名の列は比べない。"""
-        excluded = set(excluded)
+        excluded_columns = find_columns(self.columns, excluded)
         return [
             i
             for i in range(min(FIXED_COLUMN_COUNT, self.column_count), self.column_count)
-            if self.columns[i] not in excluded
+            if i not in excluded_columns
         ]
 
     def changed_rows(self, columns: Iterable[int]) -> list[bool]:
@@ -151,9 +191,8 @@ def compute_column_order(
     used = set(fixed)
     prioritized = []
     for name in priority:
-        try:
-            index = columns.index(name)
-        except ValueError:
+        index = find_column(columns, name)
+        if index is None:
             continue
         if index not in used:
             prioritized.append(index)
