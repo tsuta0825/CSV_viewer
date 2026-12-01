@@ -124,8 +124,11 @@ def test_model_settings_prefix_hidden_and_keys(app, tmp_path):
 
 def test_model_filters_with_aux_rows(app, tmp_path):
     model = make_model(tmp_path)
-    model.set_view("警報", None)
-    assert labels(model) == ["補1"]  # 補助の行も全列から探す
+    model.set_view("EVENT", None)  # 列名フィルタは補助の列名にもかかる。行は減らさない
+    assert [model.column_name(c) for c in range(model.columnCount())] == [
+        "time", "no", "label", "event",
+    ]
+    assert labels(model) == ["1", "補2", "2", "補1", "3", "補3"]
     model.set_view("", frozenset())  # 変化フィルタ: 補助の行はいつも残す
     assert labels(model) == ["1", "補2", "2", "補1", "3", "補3"]
     model.set_view("", frozenset({"speed"}))  # mode だけ比べる → 3 行目だけ変化
@@ -226,7 +229,7 @@ def test_window_toggle_status_and_reload(window, folder):
     window.aux_action.trigger()  # Ctrl+R と同じ
     assert window.aux_on
     assert window_labels(window) == ["1", "補2", "2", "補1", "3", "補3"]
-    assert "補助 3 行を差し込み" in window.status_label.text()
+    assert "補助 3 行を差し込み（キー: time ← time）" in window.status_label.text()
 
     window.tab_bar.setCurrentIndex(1)  # キー列名が空欄なので、このタブでは 1 列目 x で比べる
     assert window_labels(window) == ["補2", "補1", "補3", "1"]  # "09:.." < "1"（文字列の順）
@@ -271,3 +274,27 @@ def test_window_change_filter_and_colors_with_aux(window, folder):
     menu = QMenu()
     window._add_row_color_actions(menu, [1])
     assert menu.actions()[0].text() == "補助 CSV の行には色をつけられません"
+
+
+def test_key_name_falls_back_to_other_side_and_ignores_case(app, tmp_path):
+    # 補助のキー列は 2 列目で、名前の大文字小文字と空白がメインと違う
+    (tmp_path / "aux.csv").write_text("event, TIME \n操作B,09:01\n警報A,09:03\n", encoding="utf-8")
+    rows = [line.split(",") for line in MAIN.strip().split("\n")]
+    data = TableData(rows, 5)
+    aux = load_aux(tmp_path, "aux.csv")
+
+    view = build_aux_view(data, aux, AuxSettings(file_name="aux.csv", main_key="time"))
+    assert (view.main_key, view.aux_key, view.problem) == (0, 1, "")  # 補助は空欄 → メインと同じ名前
+    view = build_aux_view(data, aux, AuxSettings(file_name="aux.csv", aux_key="Time"))
+    assert (view.main_key, view.aux_key, view.problem) == (0, 1, "")  # メインは空欄 → 補助と同じ名前
+    view = build_aux_view(data, aux, AuxSettings(file_name="aux.csv", main_key="label"))
+    assert (view.main_key, view.aux_key) == (2, 0)  # 補助に同じ名前がなければ 1 列目
+    view = build_aux_view(data, aux, AuxSettings(file_name="aux.csv"))
+    assert (view.main_key, view.aux_key) == (0, 0)  # 両方空欄なら両方 1 列目
+
+
+def test_show_column_name_quotes_spaces():
+    from csv_viewer.table_model import show_column_name
+
+    assert show_column_name("date") == "date"
+    assert show_column_name(" date") == '" date"'

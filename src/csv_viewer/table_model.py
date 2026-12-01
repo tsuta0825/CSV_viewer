@@ -47,27 +47,48 @@ class AuxView:
     problem: str = ""
 
 
+def show_column_name(name: str) -> str:
+    """ステータスバーに出す列名。前後に空白があれば見えるように引用符で囲む。"""
+    return f'"{name}"' if name != name.strip() else name
+
+
+def find_key_column(columns: list[str], name: str) -> int | None:
+    """キー列の番号。完全一致がなければ、前後の空白と大文字小文字の違いを無視して探す。"""
+    if name in columns:
+        return columns.index(name)
+    folded = name.strip().casefold()
+    for i, column in enumerate(columns):
+        if column.strip().casefold() == folded:
+            return i
+    return None
+
+
+def _resolve_key(columns: list[str], own: str, other: str) -> int | None:
+    """own（このファイルのキー列名）で探す。空欄なら相手のキー列名と同じ列、それもなければ 1 列目。"""
+    if own:
+        return find_key_column(columns, own)
+    if other:
+        found = find_key_column(columns, other)
+        if found is not None:
+            return found
+    return 0
+
+
 def build_aux_view(data: TableData, aux: AuxTable, settings: AuxSettings) -> AuxView:
     view = AuxView(aux, settings)
-    if settings.main_key:
-        main_key = data.column_index(settings.main_key)
-        if main_key is None:
-            view.problem = f"キー列 {settings.main_key} がありません"
-            return view
-    elif data.column_count:
-        main_key = 0
-    else:
+    if not data.column_count:
         view.problem = "列がありません"
         return view
-    if settings.aux_key:
-        aux_key = aux.column_index(settings.aux_key)
-        if aux_key is None:
-            view.problem = f"補助 CSV にキー列 {settings.aux_key} がありません"
-            return view
-    elif aux.columns:
-        aux_key = 0
-    else:
+    if not aux.columns:
         view.problem = "補助 CSV に列がありません"
+        return view
+    main_key = _resolve_key(data.columns, settings.main_key, settings.aux_key)
+    if main_key is None:
+        view.problem = f"キー列 {settings.main_key} がありません"
+        return view
+    aux_key = _resolve_key(aux.columns, settings.aux_key, settings.main_key)
+    if aux_key is None:
+        view.problem = f"補助 CSV にキー列 {settings.aux_key} がありません"
         return view
     hidden = set(settings.hidden_columns)
     view.main_key, view.aux_key = main_key, aux_key
@@ -96,7 +117,7 @@ class CsvTableModel(QAbstractTableModel):
         self.table = data
         self.priority = list(priority)
         self.only_priority = False  # 固定列と優先列だけを表示する
-        self.filter_text = ""
+        self.filter_text = ""  # 列名フィルタ。列名・日本語名にこの文字を含む列（と固定列）だけを表示する
         # 変化フィルタ。None ならオフ。オンなら除外する列名の集まり。
         self.change_excluded: frozenset[str] | None = None
         self._change_columns: set[int] = set()  # 比べている元の列番号（目立たせる列）
@@ -129,6 +150,12 @@ class CsvTableModel(QAbstractTableModel):
 
     def set_names(self, names: ColumnNames) -> None:
         self.names = names
+        if self.filter_text:  # 日本語名でも絞り込むので、列を選び直す
+            self.beginResetModel()
+            self._column_order = self._compute_columns(self.priority, self.only_priority)
+            self._select_rows()
+            self.endResetModel()
+            return
         if self.columnCount():
             self.headerDataChanged.emit(Qt.Orientation.Horizontal, 0, self.columnCount() - 1)
 
@@ -250,10 +277,11 @@ class CsvTableModel(QAbstractTableModel):
         self.set_view(filter_text, self.change_excluded)
 
     def set_view(self, filter_text: str, change_excluded: frozenset[str] | None) -> None:
-        """文字のフィルタと変化フィルタ（None でオフ、オンなら除外する列名）を決めて行を選び直す。"""
+        """列名フィルタと変化フィルタ（None でオフ、オンなら除外する列名）を決めて列と行を選び直す。"""
         self.beginResetModel()
         self.filter_text = filter_text
         self.change_excluded = change_excluded
+        self._column_order = self._compute_columns(self.priority, self.only_priority)
         self._select_rows()
         self.endResetModel()
 
@@ -273,10 +301,21 @@ class CsvTableModel(QAbstractTableModel):
     def _compute_columns(self, priority: list[str], only_priority: bool) -> list[int]:
         order = compute_column_order(self.table.columns, priority, only_priority)
         aux = self._active_aux()
-        if aux is None:
-            return order
         fixed = min(FIXED_COLUMN_COUNT, len(order))
-        return order[:fixed] + [~j for j in aux.shown] + order[fixed:]
+        if aux is not None:
+            order = order[:fixed] + [~j for j in aux.shown] + order[fixed:]
+        if self.filter_text:  # 固定列は残し、ほかは列名・日本語名に当てはまる列だけ
+            needle = self.filter_text.casefold()
+            order = order[:fixed] + [c for c in order[fixed:] if self._name_matches(c, needle)]
+        return order
+
+    def _name_matches(self, column: int, needle: str) -> bool:
+        """列名か日本語名に needle（casefold 済み）を含む列なら True。補助の列は負の番号。"""
+        if column < 0:
+            name = self.aux.table.columns[~column] if self.aux is not None else ""
+        else:
+            name = self.table.columns[column]
+        return needle in name.casefold() or needle in self.names.lookup(name).casefold()
 
     def _select_rows(self) -> None:
         if self.change_excluded is None:
@@ -284,23 +323,18 @@ class CsvTableModel(QAbstractTableModel):
             self._change_columns = set()
         else:
             columns = self.table.compared_columns(self.change_excluded)
-            if self.only_priority:  # 表示している列だけを比べる
+            if self.only_priority or self.filter_text:  # 表示している列だけを比べる
                 shown = set(self._column_order)
                 columns = [c for c in columns if c in shown]
             self._change_columns = set(columns)
-        main_rows = self.table.row_order(self.filter_text, columns)
+        main_rows = self.table.row_order(columns)
         aux = self._active_aux()
         if aux is None:
             self._row_order = main_rows
             return
-        # 補助の行は変化フィルタに関係なく残し、文字のフィルタだけをかける。
+        # 補助の行は変化フィルタに関係なくいつも残す。
         keep_main = set(main_rows)
-        aux_mask = aux.table.matching_rows(self.filter_text) if self.filter_text else None
-        self._row_order = [
-            row
-            for row in aux.order
-            if (row in keep_main if row >= 0 else aux_mask is None or aux_mask[~row])
-        ]
+        self._row_order = [row for row in aux.order if row < 0 or row in keep_main]
 
     def set_priority(self, priority: list[str], only_priority: bool | None = None) -> None:
         """優先列と「優先列だけ表示」を変える（only_priority が None なら今のまま）。"""

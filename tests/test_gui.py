@@ -64,19 +64,37 @@ def test_header_click_does_not_reorder_rows(window, folder):
     assert not header.isSortIndicatorShown()
 
 
+def column_names(window):
+    model = window.table.model()
+    return [model.column_name(c) for c in range(model.columnCount())]
+
+
 def test_filter_kept_per_tab(window, folder):
     window.open_folder(folder)
-    window.filter_edit.setText("OSAKA")
+    window.filter_edit.setText("CIT")  # 列名で絞り込む（大文字小文字は区別しない）。固定列は残す
     window._flush_filter()
-    assert window.table.model().rowCount() == 1
+    assert column_names(window) == ["id", "date", "name", "city"]
+    assert window.table.model().rowCount() == 3  # 行は減らさない
+    assert "表示 4 / 6 列（列名フィルタ中）" in window.status_label.text()
 
     window.tab_bar.setCurrentIndex(1)
     assert window.filter_edit.text() == ""
-    assert window.table.model().cell_text(0, 2) == "山田"
+    assert len(column_names(window)) == 6
 
     window.tab_bar.setCurrentIndex(0)
-    assert window.filter_edit.text() == "OSAKA"
-    assert window.table.model().rowCount() == 1
+    assert window.filter_edit.text() == "CIT"
+    assert column_names(window) == ["id", "date", "name", "city"]
+
+
+def test_column_filter_matches_japanese_names(window, folder):
+    window.open_folder(folder)
+    window.set_column_names([("score", "得点"), ("memo", "備考")])
+    window.filter_edit.setText("得")
+    window._flush_filter()
+    assert column_names(window) == ["id", "date", "name", "score"]
+    window.filter_edit.setText("zzz")  # 当てはまらなければ固定列だけ
+    window._flush_filter()
+    assert column_names(window) == ["id", "date", "name"]
 
 
 def test_priority_columns_shared_and_persisted(window, folder):
@@ -258,9 +276,9 @@ def test_color_rules_apply_to_all_tabs_and_persist(window, folder):
     assert [background(window, r) for r in range(3)] == [None, "#ffcc00", None]
     assert window.settings.color_rules()[0].name == "大阪"
 
-    window.filter_edit.setText("alice")  # フィルタで行が詰まっても色は行に付いていく
+    window.filter_edit.setText("memo")  # 列名フィルタで列が減っても色は行に付いていく
     window._flush_filter()
-    assert background(window, 0) == "#ffcc00"
+    assert background(window, 1) == "#ffcc00"
     window.filter_edit.setText("")
     window._flush_filter()
 

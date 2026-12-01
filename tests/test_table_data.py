@@ -41,12 +41,8 @@ def test_numeric_column_detection():
     assert not data.is_numeric(1)
 
 
-def test_filter_case_insensitive_partial_any_column():
-    data = make()
-    assert data.row_order("") == [0, 1, 2, 3]
-    assert data.row_order("AL") == [1]
-    assert data.row_order("1") == [0, 3]  # "1" と "10"、"1,000"
-    assert data.row_order("o") == [0, 2]  # ファイルの順のまま
+def test_row_order_without_change_filter_is_file_order():
+    assert make().row_order() == [0, 1, 2, 3]
 
 
 def test_column_order_fixed_then_priority_then_rest():

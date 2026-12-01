@@ -338,8 +338,12 @@ class SettingsDialog(QDialog):
         self.aux_file_note = QLabel(page)
         self.aux_file_note.setWordWrap(True)
 
-        self.main_key_combo = self._key_combo(page, settings.main_key, main_columns)
-        self.aux_key_combo = self._key_combo(page, settings.aux_key, aux_columns or [])
+        self.main_key_combo = self._key_combo(
+            page, settings.main_key, main_columns, "空欄なら補助のキー列と同じ名前の列（なければ 1 列目）"
+        )
+        self.aux_key_combo = self._key_combo(
+            page, settings.aux_key, aux_columns or [], "空欄ならメインのキー列と同じ名前の列（なければ 1 列目）"
+        )
         self.header_prefix_edit = QLineEdit(settings.header_prefix, page)
         self.header_prefix_edit.setPlaceholderText("空欄なら列名そのまま（例: [補助] ）")
         self.row_prefix_edit = QLineEdit(settings.row_prefix, page)
@@ -395,14 +399,15 @@ class SettingsDialog(QDialog):
         self._update_aux_note()
         return page
 
-    def _key_combo(self, parent, current: str, candidates: list[str]) -> QComboBox:
+    def _key_combo(self, parent, current: str, candidates: list[str], placeholder: str) -> QComboBox:
         combo = QComboBox(parent)
         combo.setEditable(True)
         combo.addItem("")
         for name in candidates:
             combo.addItem(name)
         combo.setCurrentText(current)
-        combo.lineEdit().setPlaceholderText("空欄なら 1 列目")
+        combo.lineEdit().setPlaceholderText(placeholder)
+        combo.setToolTip("列名の大文字小文字と前後の空白の違いは無視する。" + placeholder)
         return combo
 
     def _append_aux_column(self, name: str, shown: bool, missing: bool) -> None:

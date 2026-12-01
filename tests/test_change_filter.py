@@ -62,18 +62,15 @@ def test_compared_columns_skip_fixed_and_excluded():
 
 def test_row_order_with_change_filter():
     data = make()
-    assert data.row_order("", data.compared_columns([])) == [0, 1, 2, 3, 4, 5]  # tick のせいで全部
-    assert data.row_order("", data.compared_columns(["tick"])) == [0, 2, 4, 5]  # 先頭はいつも
-    assert data.row_order("", data.compared_columns(["tick", "speed", "mode", "note"])) == [0]
-    # 文字のフィルタと AND。比べる相手は隠れた行も含むファイル上の 1 つ上の行。
-    assert data.row_order("e", data.compared_columns(["tick"])) == [4]
-    assert data.row_order("t6", data.compared_columns(["tick"])) == [5]
+    assert data.row_order(data.compared_columns([])) == [0, 1, 2, 3, 4, 5]  # tick のせいで全部
+    assert data.row_order(data.compared_columns(["tick"])) == [0, 2, 4, 5]  # 先頭はいつも
+    assert data.row_order(data.compared_columns(["tick", "speed", "mode", "note"])) == [0]
 
 
 def test_short_tables():
-    assert TableData([], 0).row_order("", []) == []
+    assert TableData([], 0).row_order([]) == []
     one = TableData([["a", "b", "c", "d"], ["1", "2", "3", "4"]], 4)
-    assert one.row_order("", one.compared_columns([])) == [0]
+    assert one.row_order(one.compared_columns([])) == [0]
     assert one.change_rate(3) == 0.0
 
 
@@ -208,10 +205,11 @@ def test_window_toggle_exclude_set_and_status(window, folder):
     assert shown_rows(window) == [0, 2, 4, 5]
     assert "変化あり 4 / 6 行" in window.status_label.text()
 
-    window.filter_edit.setText("e")
+    window.filter_edit.setText("NOTE")  # 列名フィルタ: 表示している列（note）だけを比べる
     window._flush_filter()
-    assert shown_rows(window) == [4]
-    assert "（フィルタ中）" in window.status_label.text()
+    assert shown_rows(window) == [0, 4, 5]
+    assert "（列名フィルタ中）" in window.status_label.text()
+    assert "表示 4 / 7 列" in window.status_label.text()
 
     window.tab_bar.setCurrentIndex(1)  # オン／オフは全タブ共通
     assert shown_rows(window) == [0, 2, 4, 5]
@@ -220,7 +218,7 @@ def test_window_toggle_exclude_set_and_status(window, folder):
     assert shown_rows(window) == [0, 1, 2, 3, 4, 5]
     assert not window.change_filter_action.isChecked()
     window.tab_bar.setCurrentIndex(0)
-    assert shown_rows(window) == [4]  # 文字のフィルタだけが残る
+    assert shown_rows(window) == [0, 1, 2, 3, 4, 5]  # 列名フィルタは行を減らさない
 
 
 def test_changed_cells_are_marked_only_when_on(window, folder):

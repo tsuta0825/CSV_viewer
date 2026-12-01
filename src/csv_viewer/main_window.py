@@ -1,4 +1,4 @@
-"""メインウィンドウ：フォルダを開く、番号タブ、ツールバー、フィルタ、ステータス表示。"""
+"""メインウィンドウ：フォルダを開く、番号タブ、ツールバー、列名フィルタ、ステータス表示。"""
 
 from __future__ import annotations
 
@@ -54,7 +54,7 @@ from .settings import MAX_FONT_SIZE, MIN_FONT_SIZE, AppSettings
 from .settings_dialog import SettingsDialog
 
 from .table_data import FIXED_COLUMN_COUNT, TableData
-from .table_model import AuxView, CsvTableModel, build_aux_view
+from .table_model import AuxView, CsvTableModel, build_aux_view, show_column_name
 
 DEFAULT_FONT_SIZE = 9  # OS の文字サイズが pt で取れなかったとき
 
@@ -180,7 +180,7 @@ class MainWindow(QMainWindow):
         for action in (self.zoom_in_action, self.zoom_out_action, self.zoom_reset_action):
             view_menu.addAction(action)
         view_menu.addSeparator()
-        view_menu.addAction(self._action("フィルタ\tCtrl+F", self._focus_filter))
+        view_menu.addAction(self._action("列名フィルタ\tCtrl+F", self._focus_filter))
         self.change_filter_action = QAction("変化した行だけ", self)
         self.change_filter_action.setShortcut(QKeySequence("Ctrl+D"))
         tip = "すぐ上の行から値が変わった行（と先頭の行）だけを表示する (Ctrl+D)"
@@ -276,10 +276,10 @@ class MainWindow(QMainWindow):
         toolbar.addAction(self.only_priority_action)
         toolbar.addSeparator()
 
-        toolbar.addWidget(QLabel(" フィルタ: "))
+        toolbar.addWidget(QLabel(" 列名: "))
         self.filter_edit = QLineEdit(self)
         self.filter_edit.setClearButtonEnabled(True)
-        self.filter_edit.setPlaceholderText("全列から部分一致（大文字小文字は区別しない）  Ctrl+F")
+        self.filter_edit.setPlaceholderText("列名・日本語名で列を絞り込む  Ctrl+F")
         self.filter_edit.setMinimumWidth(220)
         self.filter_edit.textChanged.connect(self._on_filter_text_changed)
         self.filter_edit.returnPressed.connect(self._flush_filter)
@@ -383,7 +383,7 @@ class MainWindow(QMainWindow):
             [
                 ("Ctrl++ / Ctrl+; / Ctrl+ホイール上", "文字を大きく"),
                 ("Ctrl+- / Ctrl+ホイール下", "文字を小さく"),
-                ("Ctrl+F", "フィルタ欄へ"),
+                ("Ctrl+F", "列名フィルタ欄へ（列名・日本語名に含む列だけを表示）"),
                 ("Ctrl+D", "変化した行だけ表示（オン／オフ）"),
                 ("Ctrl+R", "補助 CSV を差し込む（オン／オフ）"),
                 ("Ctrl+G", "番号へ移動の欄へ"),
@@ -769,7 +769,7 @@ class MainWindow(QMainWindow):
         return frozenset(sets[index].columns) if index is not None else frozenset()
 
     def _sync_view(self, state: TabState) -> None:
-        """タブのモデルの行の選び方を、今のフィルタと変化フィルタに合わせる。"""
+        """タブのモデルの列と行の選び方を、今の列名フィルタと変化フィルタに合わせる。"""
         model = state.model
         if model is None:
             return
@@ -952,7 +952,10 @@ class MainWindow(QMainWindow):
             return ""
         if model.aux.problem:
             return f"差し込みなし: {model.aux.problem}"
-        text = f"補助 {model.aux_row_count:,} 行を差し込み"
+        aux = model.aux
+        main_name = show_column_name(model.table.columns[aux.main_key])
+        aux_name = show_column_name(aux.table.columns[aux.aux_key])
+        text = f"補助 {model.aux_row_count:,} 行を差し込み（キー: {main_name} ← {aux_name}）"
         if self._aux_table.warnings:
             text += "（⚠ " + "／".join(self._aux_table.warnings) + "）"
         return text
@@ -1244,21 +1247,19 @@ class MainWindow(QMainWindow):
         model, result = state.model, state.result
         total = model.table.row_count
         if model.change_excluded is not None:
-            rows = f"変化あり {model.visible_row_count:,} / {total:,} 行" + (
-                "（フィルタ中）" if state.filter_text else ""
-            )
-        elif state.filter_text:
-            rows = f"{model.visible_row_count:,} / {total:,} 行（フィルタ中）"
+            rows = f"変化あり {model.visible_row_count:,} / {total:,} 行"
         else:
             rows = f"{total:,} 行"
+        if model.only_priority or state.filter_text:
+            columns = f"表示 {model.columnCount():,} / {model.table.column_count:,} 列" + (
+                "（列名フィルタ中）" if state.filter_text else ""
+            )
+        else:
+            columns = f"{model.table.column_count:,} 列"
         parts = [
             state.entry.path.name,
             rows,
-            (
-                f"表示 {model.columnCount():,} / {model.table.column_count:,} 列"
-                if model.only_priority
-                else f"{model.table.column_count:,} 列"
-            ),
+            columns,
             result.encoding,
             "区切り: " + DELIMITER_NAMES.get(result.delimiter, result.delimiter),
         ]

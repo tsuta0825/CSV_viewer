@@ -53,7 +53,6 @@ class TableData:
             for i in range(column_count)
         ]
         self._numeric: dict[int, bool] = {}
-        self._search_text: list[str] | None = None
         self._changes: list[frozenset[int]] | None = None
 
     @property
@@ -83,13 +82,6 @@ class TableData:
             cached = cached and seen_value
             self._numeric[column] = cached
         return cached
-
-    def matching_rows(self, text: str) -> list[bool]:
-        """どこかの列に text を含む行なら True。大文字と小文字は区別しない。"""
-        if self._search_text is None:
-            self._search_text = ["\x1f".join(row).casefold() for row in self.rows]
-        needle = text.casefold()
-        return [needle in line for line in self._search_text]
 
     # ---- 変化フィルタ ----
 
@@ -135,19 +127,15 @@ class TableData:
                 mask[row] = True
         return mask
 
-    def row_order(self, filter_text: str, change_columns: list[int] | None = None) -> list[int]:
+    def row_order(self, change_columns: list[int] | None = None) -> list[int]:
         """表示する行（元の行番号）を、ファイルの順のまま返す。
 
         change_columns を渡すと、その列のどれかが上の行から変わった行（と先頭の行）だけにする。
-        比べる相手はファイルの中ですぐ上の行で、文字のフィルタで隠れる行も含む。
+        比べる相手はファイルの中ですぐ上の行。
         """
-        keep = [True] * len(self.rows)
-        if filter_text:
-            keep = self.matching_rows(filter_text)
-        if change_columns is not None:
-            changed = self.changed_rows(change_columns)
-            keep = [a and b for a, b in zip(keep, changed)]
-        return [i for i, hit in enumerate(keep) if hit]
+        if change_columns is None:
+            return list(range(len(self.rows)))
+        return [i for i, hit in enumerate(self.changed_rows(change_columns)) if hit]
 
 
 def compute_column_order(

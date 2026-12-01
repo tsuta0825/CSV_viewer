@@ -24,8 +24,8 @@ DEFAULT_ROW_PREFIX = "補"
 @dataclass(frozen=True)
 class AuxSettings:
     file_name: str = ""
-    main_key: str = ""  # メインのキー列名。空なら 1 列目
-    aux_key: str = ""  # 補助のキー列名。空なら 1 列目
+    main_key: str = ""  # メインのキー列名。空なら aux_key と同じ名前の列、なければ 1 列目
+    aux_key: str = ""  # 補助のキー列名。空なら main_key と同じ名前の列、なければ 1 列目
     header_prefix: str = ""  # 補助の列の見出しの頭に付ける文字
     row_prefix: str = DEFAULT_ROW_PREFIX  # 補助の行の行番号の頭に付ける文字
     hidden_columns: tuple[str, ...] = ()  # 表示しない補助の列名
@@ -52,7 +52,6 @@ class AuxTable:
     origins: list[tuple[str, int]]  # 行ごとの (ファイル名, そのファイルでの何件目。1 始まり)
     files: list[str]
     warnings: list[str] = field(default_factory=list)
-    _search_text: list[str] | None = None
 
     @property
     def row_count(self) -> int:
@@ -63,13 +62,6 @@ class AuxTable:
             return self.columns.index(name)
         except ValueError:
             return None
-
-    def matching_rows(self, text: str) -> list[bool]:
-        """どこかの列に text を含む行なら True。大文字と小文字は区別しない。"""
-        if self._search_text is None:
-            self._search_text = ["\x1f".join(row).casefold() for row in self.rows]
-        needle = text.casefold()
-        return [needle in line for line in self._search_text]
 
 
 def find_aux_files(folder: Path, file_name: str) -> list[Path]:
