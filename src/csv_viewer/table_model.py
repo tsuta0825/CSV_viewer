@@ -69,7 +69,21 @@ def _resolve_key(columns: list[str], own: str, other: str) -> int | None:
     return 0
 
 
-def build_aux_view(data: TableData, aux: AuxTable, settings: AuxSettings) -> AuxView:
+def main_key_column(data: TableData, settings: AuxSettings) -> int | None:
+    """メインのキー列の番号（build_aux_view と同じ決め方）。列がない・見つからなければ None。"""
+    if not data.column_count:
+        return None
+    return _resolve_key(data.columns, settings.main_key, settings.aux_key)
+
+
+def build_aux_view(
+    data: TableData,
+    aux: AuxTable,
+    settings: AuxSettings,
+    after: str | None = None,
+    to_end: bool = False,
+) -> AuxView:
+    """after は前のタブのいちばん大きいキー（最初のタブなら None）、to_end は最後のタブなら True。"""
     view = AuxView(aux, settings)
     if not data.column_count:
         view.problem = "列がありません"
@@ -91,7 +105,12 @@ def build_aux_view(data: TableData, aux: AuxTable, settings: AuxSettings) -> Aux
         j for j in range(len(aux.columns)) if j != aux_key and j not in hidden
     )
     view.order = tuple(
-        merge_order([row[main_key] for row in data.rows], [row[aux_key] for row in aux.rows])
+        merge_order(
+            [row[main_key] for row in data.rows],
+            [row[aux_key] for row in aux.rows],
+            after,
+            to_end,
+        )
     )
     return view
 

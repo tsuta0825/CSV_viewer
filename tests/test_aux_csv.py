@@ -9,7 +9,7 @@ import pytest
 from PySide6.QtCore import QSettings, Qt
 
 from conftest import flush_deleted_objects
-from csv_viewer.aux_csv import AuxSettings, check_aux_file_name, load_aux, merge_order
+from csv_viewer.aux_csv import AuxSettings, check_aux_file_name, load_aux, max_key, merge_order
 from csv_viewer.column_sets import ColumnSet
 from csv_viewer.main_window import MainWindow
 from csv_viewer.settings import AppSettings
@@ -27,13 +27,30 @@ def test_merge_order_inserts_by_key_without_reordering_main():
     assert merge_order(["09:00", "09:02", "09:05"], ["09:03", "09:01", "09:05"]) == [
         0, ~1, 1, ~0, 2, ~2,  # 同じキーは補助の行がメインの後ろ
     ]
-    assert merge_order(["1", "2", "10"], ["9", "11"]) == [0, 1, ~0, 2, ~1]  # 数値の順
-    assert merge_order(["a"], ["", "b", "0"]) == [~2, 0, ~1, ~0]  # 空欄の補助は末尾
-    assert merge_order([], ["x"]) == [~0]
+    assert merge_order(["1", "2", "10"], ["9", "10"]) == [0, 1, ~0, 2, ~1]  # 数値の順
+
+
+def test_merge_order_takes_rows_after_previous_file_up_to_this_file():
+    aux = ["0", "", "5", "11", "1", "10"]
+    # 前のファイルのいちばん大きいキーが 0：0 以下は前のファイルの分、11 は次のファイルの分、空欄は差し込まない
+    assert merge_order(["1", "2", "10"], aux, after="0") == [0, ~4, 1, ~2, 2, ~5]
+    # 前のファイルが -5 なら、すき間の 0 はこのファイルの先頭に入る
+    assert merge_order(["1", "2", "10"], aux, after="-5") == [~0, 0, ~4, 1, ~2, 2, ~5]
+    # 最初のファイル（after なし）は下の端なし、最後のファイル（to_end）は上の端なし
+    assert merge_order(["1", "2", "10"], aux) == [~0, 0, ~4, 1, ~2, 2, ~5]
+    assert merge_order(["1", "2", "10"], aux, after="1", to_end=True) == [0, 1, ~2, 2, ~5, ~3]
+    assert merge_order([], ["x"]) == []
+    assert merge_order(["", "3"], ["3", "2"], after="2") == [0, 1, ~0]  # 空欄のメインのキーは使わない
+
+
+def test_max_key():
+    assert max_key(["9", "10", ""]) == "10"  # 数値の順
+    assert max_key(["09:05", "09:10"]) == "09:10"
+    assert max_key(["", " "]) is None
 
 
 def test_merge_order_keeps_aux_order_for_equal_keys_and_unsorted_main():
-    assert merge_order(["5"], ["5", "5", "1"]) == [~2, 0, ~0, ~1]
+    assert merge_order(["1", "5"], ["5", "5", "1"]) == [0, ~2, 1, ~0, ~1]
     # メインが途中で順になっていなくても並べ替えない（大きいキーの手前に入る）
     assert merge_order(["1", "9", "3", "10"], ["4"]) == [0, ~0, 1, 2, 3]
 
@@ -218,6 +235,27 @@ def window_labels(window):
     return [model.row_label(r) for r in range(model.rowCount())]
 
 
+def test_window_puts_gap_rows_at_head_of_next_tab(window, tmp_path: Path):
+    data = tmp_path / "gap"
+    data.mkdir()
+    (data / "OC_1.csv").write_text("time,v\n09:00,a\n09:05,b\n", encoding="utf-8")
+    (data / "OC_2.csv").write_text("time,v\n09:10,c\n09:20,d\n", encoding="utf-8")
+    (data / "OC_3.csv").write_text("time,v\n09:30,e\n", encoding="utf-8")
+    (data / "event.csv").write_text(
+        "time,event\n08:50,前\n09:03,1\n09:05,1末\n09:07,すき間\n09:15,2\n09:25,すき間2\n09:40,後\n",
+        encoding="utf-8",
+    )
+    window.open_folder(data)
+    window.set_aux_settings(AuxSettings(file_name="event.csv"))
+    window.set_aux_insert(True)
+    # 最初のタブは 09:05 まで（それより前の行も先頭に入る）
+    assert window_labels(window) == ["補1", "1", "補2", "2", "補3"]
+    window.tab_bar.setCurrentIndex(2)  # 先に後ろのタブを開いても、前のタブのキーを読んで決める
+    assert window_labels(window) == ["補6", "1", "補7"]  # すき間の 09:25 は先頭、最後のタブは後ろも
+    window.tab_bar.setCurrentIndex(1)
+    assert window_labels(window) == ["補4", "1", "補5", "2"]  # すき間の 09:07 は先頭、09:25 は次のタブ
+
+
 def test_window_toggle_status_and_reload(window, folder):
     window.open_folder(folder)
     assert not window.aux_action.isEnabled()  # ファイル名を決めるまで押せない
@@ -232,7 +270,9 @@ def test_window_toggle_status_and_reload(window, folder):
     assert "補助 3 行を差し込み（キー: time ← time）" in window.status_label.text()
 
     window.tab_bar.setCurrentIndex(1)  # キー列名が空欄なので、このタブでは 1 列目 x で比べる
-    assert window_labels(window) == ["補2", "補1", "補3", "1"]  # "09:.." < "1"（文字列の順）
+    # 補助の行は前のタブのいちばん大きいキー（09:05）以下なので、このタブには差し込まない
+    assert window_labels(window) == ["1"]
+    assert "補助 0 行を差し込み" in window.status_label.text()
     window.tab_bar.setCurrentIndex(0)
 
     (folder / "event.csv").write_text("time,event\n09:04,追加\n", encoding="utf-8")

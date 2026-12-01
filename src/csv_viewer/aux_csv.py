@@ -130,17 +130,44 @@ def _sort_key_function(keys: list[str]):
     return lambda text: text
 
 
-def merge_order(main_keys: list[str], aux_keys: list[str]) -> list[int]:
+def max_key(keys: list[str]) -> str | None:
+    """キーの中でいちばん大きいもの（空欄は除く）。なければ None。"""
+    key = _sort_key_function(keys)
+    filled = [k for k in keys if k.strip()]
+    return max(filled, key=key) if filled else None
+
+
+def merge_order(
+    main_keys: list[str],
+    aux_keys: list[str],
+    after: str | None = None,
+    to_end: bool = False,
+) -> list[int]:
     """メインの行（0 以上）と補助の行（~j）を、キーの順に差し込んだ並びを返す。
 
     メインの行は並べ替えない。キーが空欄のメインの行は、差し込む位置の判断に使わない。
-    キーが空欄の補助の行は末尾に置く。
+    差し込むのは、キーが after（前のファイルのいちばん大きいキー）より大きく、
+    このファイルのいちばん大きいキー以下の補助の行。前のファイルとのすき間の行はこのファイルの先頭に入る。
+    after が None（最初のファイル）なら下の端はなし。to_end（最後のファイル）なら上の端もなし。
+    次のファイルの分と、キーが空欄の補助の行は差し込まない。
     """
-    key = _sort_key_function(main_keys + aux_keys)
+    key = _sort_key_function(main_keys + aux_keys + ([after] if after is not None else []))
+    main_values = [key(k) for k in main_keys if k.strip()]
+    if not main_values:
+        return list(range(len(main_keys)))
+    high = max(main_values)
+    low = key(after) if after is not None else None
+
+    def inside(text: str) -> bool:
+        if not text.strip():
+            return False
+        value = key(text)
+        return (low is None or value > low) and (to_end or value <= high)
+
     pending = sorted(
-        (j for j in range(len(aux_keys)) if aux_keys[j].strip()), key=lambda j: key(aux_keys[j])
+        (j for j in range(len(aux_keys)) if inside(aux_keys[j])),
+        key=lambda j: key(aux_keys[j]),
     )
-    blank_aux = [j for j in range(len(aux_keys)) if not aux_keys[j].strip()]
     order: list[int] = []
     position = 0
     for i, main_key in enumerate(main_keys):
@@ -150,6 +177,5 @@ def merge_order(main_keys: list[str], aux_keys: list[str]) -> list[int]:
                 order.append(~pending[position])
                 position += 1
         order.append(i)
-    order.extend(~j for j in pending[position:])
-    order.extend(~j for j in blank_aux)
+    order.extend(~j for j in pending[position:])  # いちばん大きいキー以上の補助の行
     return order

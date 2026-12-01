@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .aux_csv import AuxTable, load_aux
+from .aux_csv import AuxTable, load_aux, max_key
 from .change_filter_dialog import ChangeFilterDialog
 from .color_rules_dialog import DEFAULT_RULE_COLOR, ColorRulesDialog, color_icon
 from .coloring import ColorRule
@@ -54,7 +54,13 @@ from .settings import MAX_FONT_SIZE, MIN_FONT_SIZE, AppSettings
 from .settings_dialog import SettingsDialog
 
 from .table_data import FIXED_COLUMN_COUNT, TableData, duplicate_name_warning
-from .table_model import AuxView, CsvTableModel, build_aux_view, show_column_name
+from .table_model import (
+    AuxView,
+    CsvTableModel,
+    build_aux_view,
+    main_key_column,
+    show_column_name,
+)
 
 DEFAULT_FONT_SIZE = 9  # OS の文字サイズが pt で取れなかったとき
 
@@ -116,6 +122,8 @@ class MainWindow(QMainWindow):
         self.aux_on = False  # 「補助 CSV を差し込む」。起動時はいつもオフ
         self._aux_table: AuxTable | None = None  # 今のフォルダの補助 CSV（読んだら覚える）
         self._aux_loaded = False  # 今のフォルダで補助 CSV を探したか
+        # ファイルごとのメインのキーのいちばん大きい値（次のタブに差し込む範囲を決める）。
+        self._max_keys: dict[Path, str | None] = {}
         self.max_cached_cells = self.settings.cache_limit_mb * 1_000_000 // BYTES_PER_CELL
 
         self.setWindowTitle(APP_TITLE)
@@ -872,6 +880,7 @@ class MainWindow(QMainWindow):
         """補助 CSV を次に使うときに読み直させる（フォルダを開いた・F5・設定の変更）。"""
         self._aux_table = None
         self._aux_loaded = False
+        self._max_keys.clear()
 
     def _ensure_aux(self) -> AuxTable | None:
         if not self._aux_loaded and self.folder is not None:
@@ -911,7 +920,39 @@ class MainWindow(QMainWindow):
         aux = self._ensure_aux()
         if aux is None:
             return None
-        return build_aux_view(model.table, aux, self.settings.aux_settings())
+        index = next((i for i, s in enumerate(self.states) if s.model is model), None)
+        if index is None:
+            return build_aux_view(model.table, aux, self.settings.aux_settings())
+        return build_aux_view(
+            model.table,
+            aux,
+            self.settings.aux_settings(),
+            after=self._previous_max_key(index),
+            to_end=index == len(self.states) - 1,
+        )
+
+    def _previous_max_key(self, index: int) -> str | None:
+        """前のタブのいちばん大きいキー。キーがないタブは飛ばしてさらに前を見る。最初のタブなら None。"""
+        for state in reversed(self.states[:index]):
+            found = self._max_key_of(state)
+            if found is not None:
+                return found
+        return None
+
+    def _max_key_of(self, state: TabState) -> str | None:
+        """そのタブのメインのキーのいちばん大きい値。読んでいないファイルは読むが、値だけ覚えてデータは持たない。"""
+        path = state.entry.path
+        if path not in self._max_keys:
+            if state.model is not None:
+                data = state.model.table
+            else:
+                result = state.result if state.result is not None else load_csv(path)
+                data = TableData(result.rows, result.column_count)
+            column = main_key_column(data, self.settings.aux_settings())
+            self._max_keys[path] = (
+                max_key([row[column] for row in data.rows]) if column is not None else None
+            )
+        return self._max_keys[path]
 
     def _update_aux_action(self) -> None:
         file_name = self.settings.aux_settings().file_name
