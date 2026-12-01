@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 )
 
 from .coloring import OPERATOR_VALUE_COUNT, OPERATORS, ColorRule, Condition, text_color_for
+from .column_names import ColumnNames
 
 DEFAULT_RULE_COLOR = "#ffd54f"
 
@@ -41,13 +42,29 @@ def color_icon(color: str, size: int = 14) -> QIcon:
 
 
 class ColorRulesDialog(QDialog):
-    def __init__(self, rules: list[ColorRule], columns: list[str], parent=None):
-        """rules: 今のルール。columns: 今のタブの列名（列の候補に使う）。"""
+    def __init__(
+        self,
+        rules: list[ColorRule],
+        columns: list[str],
+        parent=None,
+        names: ColumnNames | None = None,
+    ):
+        """rules: 今のルール。columns: 今のタブの列名（列の候補に使う）。
+
+        names: 列の日本語名。あれば候補を「列名（日本語名）」と表示し、日本語名でも絞り込める。
+        ルールには列名だけを保存する。
+        """
         super().__init__(parent)
         self.setWindowTitle("色のルール")
         self.resize(980, 560)
         self._rules = copy.deepcopy(rules)
         self._columns = list(dict.fromkeys(columns))
+        names = names or ColumnNames()
+        self._labels = [
+            f"{c}（{names.lookup(c)}）" if names.lookup(c) else c for c in self._columns
+        ]
+        self._label_to_column = dict(zip(self._labels, self._columns))
+        self._column_to_label = dict(zip(self._columns, self._labels))
         self._loading = False
 
         intro = QLabel(
@@ -292,14 +309,14 @@ class ColorRulesDialog(QDialog):
         column_box = QComboBox()
         column_box.setEditable(True)
         column_box.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        column_box.addItems(self._columns)
+        column_box.addItems(self._labels)
         column_box.setMaxVisibleItems(20)
-        completer = QCompleter(self._columns, column_box)
+        completer = QCompleter(self._labels, column_box)
         completer.setFilterMode(Qt.MatchFlag.MatchContains)
         completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
         column_box.setCompleter(completer)
-        column_box.setEditText(condition.column)
-        column_box.setToolTip("列名（入力すると部分一致で候補を出す）")
+        column_box.setEditText(self._column_to_label.get(condition.column, condition.column))
+        column_box.setToolTip("列名（入力すると、列名・日本語名の部分一致で候補を出す）")
 
         op_box = QComboBox()
         for op, label, _count in OPERATORS:
@@ -325,7 +342,7 @@ class ColorRulesDialog(QDialog):
             value.setPlaceholderText("下限" if count == 2 else "値")
 
         def on_column(text: str) -> None:
-            condition.column = text.strip()
+            condition.column = self._label_to_column.get(text, text).strip()
             self._update_current_item()
 
         def on_op(_index: int) -> None:

@@ -47,3 +47,41 @@ def test_rename_rejects_duplicate(app, monkeypatch):
     dialog._rename()
     assert names(dialog) == ["請求", "B", "C"]
     assert not dialog.overwrite.isEnabled()  # 今の優先列が空なら上書きできない
+
+
+def test_export_and_import_file(app, monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QMessageBox
+
+    monkeypatch.setattr(QMessageBox, "information", staticmethod(lambda *a, **k: None))
+    path = tmp_path / "sets.json"
+    assert ColumnSetsDialog(SETS, []).export_to(path)
+
+    dialog = ColumnSetsDialog([ColumnSet("A", ["old"]), ColumnSet("D", [])], [])
+    monkeypatch.setattr(dialog, "_ask_conflict", lambda names: "overwrite")
+    assert dialog.import_from(path)
+    assert names(dialog) == ["A", "D", "B", "C"]
+    assert dialog.sets()[0].columns == ["x"]
+    assert dialog.file_folder == str(tmp_path)
+
+    monkeypatch.setattr(dialog, "_ask_conflict", lambda names: "rename")
+    dialog.import_from(path)
+    assert names(dialog) == ["A", "D", "B", "C", "A (2)", "B (2)", "C (2)"]
+
+    monkeypatch.setattr(dialog, "_ask_conflict", lambda names: None)  # やめる
+    assert not dialog.import_from(path)
+    assert len(dialog.sets()) == 7
+
+
+def test_import_broken_file_warns(app, monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QMessageBox
+
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", staticmethod(lambda *a, **k: warnings.append(a)))
+    path = tmp_path / "broken.json"
+    path.write_text("{", encoding="utf-8")
+    dialog = ColumnSetsDialog(SETS, [])
+    assert not dialog.import_from(path)
+    assert not dialog.import_from(tmp_path / "missing.json")
+    assert len(warnings) == 2
+    assert names(dialog) == ["A", "B", "C"]
+    assert ColumnSetsDialog([], []).export_button.isEnabled() is False

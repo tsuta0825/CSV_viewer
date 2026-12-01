@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from typing import Callable
 
-from PySide6.QtCore import QPoint, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QGuiApplication, QKeySequence
+from PySide6.QtCore import QEvent, QPoint, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QFont, QFontMetrics, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHBoxLayout,
@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .highlight import HighlightDelegate, HighlightHeader
 from .table_data import to_tsv
 from .table_model import CsvTableModel
 
@@ -26,9 +27,10 @@ MAX_AUTO_COLUMN_WIDTH = 300
 MIN_COLUMN_WIDTH = 40
 WIDTH_SAMPLE_ROWS = 50  # 自動の列幅を決めるときに見る行数
 CELL_EXTRA_WIDTH = 14  # セルの左右の余白
-HEADER_EXTRA_WIDTH = 28  # 見出しの余白とソートの矢印の分
+HEADER_EXTRA_WIDTH = 28  # 見出しの左右の余白
 RESIZE_PRECISION_ROWS = 200
 LEFT_MAX_WIDTH_RATIO = 0.5
+ROW_EXTRA_HEIGHT = 8  # 行の高さ = 文字の高さ + これ
 
 
 class _CopyTableView(QTableView):
@@ -43,8 +45,8 @@ class _CopyTableView(QTableView):
 
 
 class FrozenTableWidget(QWidget):
-    headerClicked = Signal(int)  # 表示上の列番号
     headerContextMenuRequested = Signal(int, QPoint)  # 表示上の列番号, 画面座標
+    zoomRequested = Signal(int)  # Ctrl+ホイール。+1 で大きく、-1 で小さく
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -61,8 +63,12 @@ class FrozenTableWidget(QWidget):
         layout.addWidget(self.left)
         layout.addWidget(self.right, 1)
 
-        row_height = self.fontMetrics().height() + 8
+        row_height = self.fontMetrics().height() + ROW_EXTRA_HEIGHT
         for view in (self.left, self.right):
+            view.viewport().installEventFilter(self)
+            view.setHorizontalHeader(HighlightHeader(Qt.Orientation.Horizontal, view))
+            view.setVerticalHeader(HighlightHeader(Qt.Orientation.Vertical, view))
+            view.setItemDelegate(HighlightDelegate(view))
             view.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
             view.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectItems)
             view.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -83,12 +89,9 @@ class FrozenTableWidget(QWidget):
 
             hheader = view.horizontalHeader()
             hheader.setSectionsClickable(True)
-            hheader.setSortIndicatorShown(True)
-            hheader.setHighlightSections(False)
             hheader.setMinimumSectionSize(MIN_COLUMN_WIDTH)
             hheader.setResizeContentsPrecision(RESIZE_PRECISION_ROWS)
             hheader.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-            hheader.sectionClicked.connect(self.headerClicked)
             hheader.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             hheader.customContextMenuRequested.connect(
                 lambda pos, h=hheader: self._on_header_menu(h, pos)
@@ -112,6 +115,33 @@ class FrozenTableWidget(QWidget):
         self._left_width_timer = QTimer(self)
         self._left_width_timer.setSingleShot(True)
         self._left_width_timer.timeout.connect(self._update_left_width)
+
+    # ---- 文字サイズ ----
+
+    def font_point_size(self) -> float:
+        return self.left.font().pointSizeF()
+
+    def set_font_point_size(self, size: float) -> None:
+        """表（セル・行番号・列見出し）の文字サイズを変え、行の高さも合わせる。"""
+        for view in (self.left, self.right):
+            font = QFont(view.font())
+            font.setPointSizeF(size)
+            view.setFont(font)
+            view.verticalHeader().setDefaultSectionSize(
+                QFontMetrics(font).height() + ROW_EXTRA_HEIGHT
+            )
+        self._schedule_left_width_update()
+
+    def eventFilter(self, watched, event):
+        if (
+            event.type() == QEvent.Type.Wheel
+            and event.modifiers() & Qt.KeyboardModifier.ControlModifier
+        ):
+            delta = event.angleDelta().y()
+            if delta:
+                self.zoomRequested.emit(1 if delta > 0 else -1)
+            return True
+        return super().eventFilter(watched, event)
 
     # ---- モデル ----
 
@@ -203,7 +233,10 @@ class FrozenTableWidget(QWidget):
         model = self._model
         cell_metrics = view.fontMetrics()
         header_metrics = view.horizontalHeader().fontMetrics()
-        width = header_metrics.horizontalAdvance(model.column_name(column)) + HEADER_EXTRA_WIDTH
+        width = (
+            max(header_metrics.horizontalAdvance(line) for line in model.header_text(column).split("\n"))
+            + HEADER_EXTRA_WIDTH
+        )
         for row in range(min(model.rowCount(), WIDTH_SAMPLE_ROWS)):
             text = model.cell_text(row, column)
             if text:
@@ -243,15 +276,6 @@ class FrozenTableWidget(QWidget):
         self.right.verticalScrollBar().setValue(vertical)
         self.left.verticalScrollBar().setValue(vertical)
         self.right.horizontalScrollBar().setValue(horizontal)
-
-    # ---- ソート表示 ----
-
-    def set_sort_indicator(self, view_column: int | None, descending: bool) -> None:
-        order = Qt.SortOrder.DescendingOrder if descending else Qt.SortOrder.AscendingOrder
-        for view in (self.left, self.right):
-            view.horizontalHeader().setSortIndicator(
-                -1 if view_column is None else view_column, order
-            )
 
     # ---- コピー ----
 

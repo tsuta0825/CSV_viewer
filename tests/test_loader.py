@@ -77,3 +77,22 @@ def test_load_csv_quoted_newlines_and_sjis(tmp_path: Path):
 def test_load_csv_unreadable(tmp_path: Path):
     result = load_csv(tmp_path / "OC_9.csv")
     assert result.rows == [] and result.warnings
+
+
+def test_file_pattern_check_and_discovery(tmp_path):
+    from csv_viewer.loader import check_file_pattern, describe_file_pattern, discover_files
+
+    assert check_file_pattern("OC_#.csv") is None
+    assert check_file_pattern("OC_#_result.csv") is None
+    assert "1 つだけ" in check_file_pattern("OC.csv")
+    assert "1 つだけ" in check_file_pattern("#_#.csv")
+    assert "使えない文字" in check_file_pattern("sub/OC_#.csv")
+    assert "空" in check_file_pattern("  ")
+    assert describe_file_pattern("LOG_#.txt") == "LOG_数字.txt"
+
+    for name in ["LOG_2.txt", "log_10.TXT", "LOG_x.txt", "OC_1.csv", "LOG_3_old.txt", "LOG_1.txt"]:
+        (tmp_path / name).write_text("a\n", encoding="utf-8")
+    found = discover_files(tmp_path, "LOG_#.txt")
+    assert [(e.number, e.path.name) for e in found] == [(1, "LOG_1.txt"), (2, "LOG_2.txt"), (10, "log_10.TXT")]
+    assert [e.number for e in discover_files(tmp_path, "LOG_#_old.txt")] == [3]
+    assert [e.number for e in discover_files(tmp_path)] == [1]  # 標準は OC_#.csv

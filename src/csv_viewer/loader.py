@@ -1,4 +1,4 @@
-"""フォルダ内の OC_数字.csv の検出と、CSV ファイルの読み込み。"""
+"""フォルダ内の OC_数字.csv（ファイル名の形は設定で変えられる）の検出と、CSV ファイルの読み込み。"""
 
 from __future__ import annotations
 
@@ -10,7 +10,10 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
-FILE_PATTERN = re.compile(r"OC_(\d+)\.csv", re.IGNORECASE)
+# 読み込むファイル名の形。# が番号の部分。設定画面の「その他」や ini の file_pattern で変えられる。
+DEFAULT_FILE_PATTERN = "OC_#.csv"
+_NUMBER_MARK = "#"
+_BAD_FILE_CHARS = '\\/:*?"<>|'
 DELIMITERS = (",", "\t", ";")
 DELIMITER_NAMES = {",": "カンマ", "\t": "タブ", ";": "セミコロン"}
 
@@ -21,24 +24,51 @@ _SNIFF_CHARS = 64 * 1024
 _SNIFF_LINES = 50
 
 
+def check_file_pattern(pattern: str) -> str | None:
+    """ファイル名の形がおかしければ、その理由を返す（正しければ None）。"""
+    pattern = pattern.strip()
+    if not pattern:
+        return "ファイル名の形が空です"
+    if pattern.count(_NUMBER_MARK) != 1:
+        return "番号の部分を # で 1 つだけ書いてください（例: OC_#.csv）"
+    if any(ch in pattern for ch in _BAD_FILE_CHARS):
+        return "ファイル名に使えない文字（" + " ".join(_BAD_FILE_CHARS) + "）が入っています"
+    return None
+
+
+def compile_file_pattern(pattern: str) -> re.Pattern[str]:
+    """'OC_#.csv' → OC_(数字).csv に当てはまる正規表現（大文字小文字は区別しない）。"""
+    problem = check_file_pattern(pattern)
+    if problem:
+        raise ValueError(problem)
+    before, after = pattern.strip().split(_NUMBER_MARK)
+    return re.compile(re.escape(before) + r"(\d+)" + re.escape(after), re.IGNORECASE)
+
+
+def describe_file_pattern(pattern: str) -> str:
+    """画面に出す呼び方。'OC_#.csv' → 'OC_数字.csv'。"""
+    return pattern.strip().replace(_NUMBER_MARK, "数字")
+
+
 @dataclass(frozen=True)
 class CsvFileEntry:
     number: int
     path: Path
 
 
-def discover_files(folder: Path) -> list[CsvFileEntry]:
-    """folder 直下の OC_数字.csv を番号の数値順で返す。サブフォルダは見ない。
+def discover_files(folder: Path, pattern: str = DEFAULT_FILE_PATTERN) -> list[CsvFileEntry]:
+    """folder 直下の、pattern（# が番号）に当てはまるファイルを番号の数値順で返す。
 
-    OC_1.csv と OC_01.csv のように同じ番号が複数あるときは、名前の短い方を使う。
+    サブフォルダは見ない。OC_1.csv と OC_01.csv のように同じ番号が複数あるときは、名前の短い方を使う。
     """
+    regex = compile_file_pattern(pattern)
     try:
         children = sorted(folder.iterdir(), key=lambda p: (len(p.name), p.name))
     except OSError:
         return []
     found: dict[int, Path] = {}
     for path in children:
-        match = FILE_PATTERN.fullmatch(path.name)
+        match = regex.fullmatch(path.name)
         if match and path.is_file():
             found.setdefault(int(match.group(1)), path)
     return [CsvFileEntry(number, found[number]) for number in sorted(found)]

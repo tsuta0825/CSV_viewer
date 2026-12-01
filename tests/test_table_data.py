@@ -35,24 +35,18 @@ def test_to_number():
         assert to_number(text) is None
 
 
-def test_numeric_sort_puts_blank_last_both_ways():
+def test_numeric_column_detection():
     data = make()
-    assert data.is_numeric(2)
-    assert data.sorted_order(2, False) == [2, 0, 3, 1]  # 9, 10, 1000, 空欄
-    assert data.sorted_order(2, True) == [3, 0, 2, 1]
-
-
-def test_string_sort_when_column_not_numeric():
-    data = make()
+    assert data.is_numeric(2)  # 空欄と "1,000" があっても数値の列
     assert not data.is_numeric(1)
-    assert data.sorted_order(1, False) == [0, 2, 1, 3]  # Bob, Carol, alice, dave
 
 
 def test_filter_case_insensitive_partial_any_column():
     data = make()
-    assert data.row_order(None, False, "AL") == [1]
-    assert data.row_order(None, False, "1") == [0, 3]  # "1" と "10"、"1,000"
-    assert data.row_order(2, True, "o") == [0, 2]  # Bob(10), Carol(9) を score 降順
+    assert data.row_order("") == [0, 1, 2, 3]
+    assert data.row_order("AL") == [1]
+    assert data.row_order("1") == [0, 3]  # "1" と "10"、"1,000"
+    assert data.row_order("o") == [0, 2]  # ファイルの順のまま
 
 
 def test_column_order_fixed_then_priority_then_rest():

@@ -21,13 +21,26 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from .column_names import ColumnNames
+
 _NAME_ROLE = Qt.ItemDataRole.UserRole
 
 
 class PriorityDialog(QDialog):
-    def __init__(self, columns: list[str], fixed: list[str], priority: list[str], parent=None):
-        """columns: 今のタブの列名（固定列を除く）。fixed: 固定列の列名。priority: 今の設定。"""
+    def __init__(
+        self,
+        columns: list[str],
+        fixed: list[str],
+        priority: list[str],
+        parent=None,
+        names: ColumnNames | None = None,
+    ):
+        """columns: 今のタブの列名（固定列を除く）。fixed: 固定列の列名。priority: 今の設定。
+
+        names: 列の日本語名。あれば「列名（日本語名）」と表示し、日本語名でも検索できる。
+        """
         super().__init__(parent)
+        self._names = names or ColumnNames()
         self.setWindowTitle("列の並び")
         self.resize(720, 560)
         self._columns = list(dict.fromkeys(columns))
@@ -38,12 +51,16 @@ class PriorityDialog(QDialog):
             "設定は全タブ共通で、その列名がないファイルでは無視されます。"
         )
         intro.setWordWrap(True)
-        fixed_label = QLabel("固定列: " + ("、".join(fixed) if fixed else "なし"))
+        fixed_label = QLabel(
+            "固定列: " + ("、".join(self._label(n) for n in fixed) if fixed else "なし")
+        )
         fixed_label.setWordWrap(True)
 
         # ---- 左: すべての列（検索） ----
         self.search = QLineEdit(self)
-        self.search.setPlaceholderText("列名で検索（部分一致）  ↑↓で選択、Enterで追加")
+        self.search.setPlaceholderText(
+            "列名・日本語名で検索（部分一致）  ↑↓で選択、Enterで追加"
+        )
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._apply_search)
         self.search.installEventFilter(self)  # Enter は追加に使い、OK を押させない
@@ -119,7 +136,7 @@ class PriorityDialog(QDialog):
             if name not in self._fixed and not self._chosen_names().count(name):
                 self._append_chosen(name)
         for name in self._columns:
-            item = QListWidgetItem(name)
+            item = QListWidgetItem(self._label(name))
             item.setData(_NAME_ROLE, name)
             self.available.addItem(item)
         self._refresh_available()
@@ -128,12 +145,17 @@ class PriorityDialog(QDialog):
 
     # ---- 一覧の中身 ----
 
+    def _label(self, name: str) -> str:
+        japanese = self._names.lookup(name)
+        return f"{name}（{japanese}）" if japanese else name
+
     def _chosen_names(self) -> list[str]:
         return [self.chosen.item(i).data(_NAME_ROLE) for i in range(self.chosen.count())]
 
     def _append_chosen(self, name: str) -> None:
         missing = name not in self._columns
-        item = QListWidgetItem(f"{name}（このファイルにはない列）" if missing else name)
+        label = self._label(name)
+        item = QListWidgetItem(f"{label}（このファイルにはない列）" if missing else label)
         item.setData(_NAME_ROLE, name)
         if missing:
             font = QFont(item.font())
@@ -148,10 +170,10 @@ class PriorityDialog(QDialog):
             item = self.available.item(i)
             name = item.data(_NAME_ROLE)
             if name in chosen:
-                item.setText(f"{name}（追加済み）")
+                item.setText(f"{self._label(name)}（追加済み）")
                 item.setFlags(Qt.ItemFlag.NoItemFlags)
             else:
-                item.setText(name)
+                item.setText(self._label(name))
                 item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
 
     def _visible_selectable_rows(self) -> list[int]:
@@ -173,7 +195,8 @@ class PriorityDialog(QDialog):
         shown = 0
         for i in range(self.available.count()):
             item = self.available.item(i)
-            hit = needle in item.data(_NAME_ROLE).casefold()
+            name = item.data(_NAME_ROLE)
+            hit = needle in name.casefold() or needle in self._names.lookup(name).casefold()
             item.setHidden(not hit)
             shown += hit
         self.match_label.setText(
