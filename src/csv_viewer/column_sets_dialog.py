@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
@@ -13,6 +14,7 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QListWidget,
+    QListWidgetItem,
     QMessageBox,
     QPushButton,
     QVBoxLayout,
@@ -30,6 +32,11 @@ from .column_sets import (
 
 FILE_FILTER = "列セット (*.json);;すべてのファイル (*)"
 DEFAULT_EXPORT_NAME = "列セット.json"
+EMPTY_GUIDE = (
+    "列セットはまだありません。\n"
+    "「列セットのインポート…」でファイルから取り込むか、\n"
+    "「列」→「今の並びを列セットに保存…」で作れます。"
+)
 
 
 def describe_columns(columns: list[str]) -> str:
@@ -124,6 +131,10 @@ class ColumnSetsDialog(QDialog):
             )
         if self._sets:
             self.list.setCurrentRow(max(0, min(select, len(self._sets) - 1)))
+        else:  # 0 件のときは、選べない案内の行を出す
+            guide = QListWidgetItem(EMPTY_GUIDE)
+            guide.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.list.addItem(guide)
         self._update_buttons()
 
     def _update_buttons(self, *_args) -> None:

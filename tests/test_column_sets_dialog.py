@@ -85,3 +85,43 @@ def test_import_broken_file_warns(app, monkeypatch, tmp_path):
     assert len(warnings) == 2
     assert names(dialog) == ["A", "B", "C"]
     assert ColumnSetsDialog([], []).export_button.isEnabled() is False
+
+
+def test_import_into_empty_list(app, monkeypatch, tmp_path):
+    """列セットが 0 件でも管理画面を開いてインポートできる。"""
+    from PySide6.QtWidgets import QMessageBox
+
+    monkeypatch.setattr(QMessageBox, "information", staticmethod(lambda *a, **k: None))
+    path = tmp_path / "sets.json"
+    assert ColumnSetsDialog(SETS, []).export_to(path)
+
+    dialog = ColumnSetsDialog([], ["x"])
+    assert dialog.list.count() == 1  # 案内の行
+    assert "まだありません" in dialog.list.item(0).text()
+    assert not dialog.list.item(0).flags()  # 選べない
+    for button in (dialog.up, dialog.down, dialog.rename, dialog.overwrite, dialog.delete, dialog.export_button):
+        assert not button.isEnabled()
+    assert dialog.import_button.isEnabled()
+
+    assert dialog.import_from(path)
+    assert names(dialog) == ["A", "B", "C"]
+    assert dialog.list.count() == 3  # 案内の行は消える
+    assert dialog.rename.isEnabled()
+
+
+def test_manage_action_enabled_without_sets(app, tmp_path):
+    from PySide6.QtCore import QSettings
+
+    from conftest import flush_deleted_objects
+    from csv_viewer.main_window import MainWindow
+    from csv_viewer.settings import AppSettings
+
+    settings = AppSettings(QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat))
+    window = MainWindow(settings)
+    try:
+        assert not settings.column_sets()
+        assert window.manage_sets_action.isEnabled()
+    finally:
+        window.close()
+        window.deleteLater()
+        flush_deleted_objects()

@@ -1090,7 +1090,6 @@ class MainWindow(QMainWindow):
             match = matching_set(sets, priority)
             self.set_combo.setCurrentIndex(-1 if match is None else match + 1)
         self.set_combo.blockSignals(False)
-        self.manage_sets_action.setEnabled(bool(sets))
         self._sync_only_priority_action()
         self._refresh_set_menu(sets, priority)
 
