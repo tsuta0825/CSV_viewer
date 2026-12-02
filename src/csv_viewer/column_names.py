@@ -53,7 +53,6 @@ class ColumnNames:
         self._exact: dict[str, str] = {}
         self._folded: dict[str, str] = {}
         for column, japanese in self.entries:
-            column = column.strip()
             self._exact.setdefault(column, japanese)  # 同じ列名は最初のものを使う
             self._folded.setdefault(column.casefold(), japanese)
 
@@ -64,8 +63,7 @@ class ColumnNames:
         return bool(self.entries)
 
     def lookup(self, column: str) -> str:
-        """日本語名。前後の空白は無視し、完全一致 → 大文字小文字を区別しない一致の順に探す。なければ空文字。"""
-        column = column.strip()
+        """日本語名。完全一致 → 大文字小文字を区別しない一致の順に探す。なければ空文字。"""
         found = self._exact.get(column)
         if found is None:
             found = self._folded.get(column.casefold(), "")

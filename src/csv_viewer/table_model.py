@@ -20,6 +20,7 @@ from .table_data import (
     compute_column_order,
     find_column,
     find_columns,
+    show_column_name,
 )
 
 _TOOLTIP_MIN_LENGTH = 40
@@ -51,11 +52,6 @@ class AuxView:
     shown: tuple[int, ...] = ()  # 表示する補助の列（補助の列番号）
     order: tuple[int, ...] = ()  # 差し込んだ行の並び（メインは 0 以上、補助は ~j）
     problem: str = ""
-
-
-def show_column_name(name: str) -> str:
-    """ステータスバーに出す列名。前後に空白があれば見えるように引用符で囲む。"""
-    return f'"{name}"' if name != name.strip() else name
 
 
 def _resolve_key(columns: list[str], own: str, other: str) -> int | None:
@@ -93,11 +89,11 @@ def build_aux_view(
         return view
     main_key = _resolve_key(data.columns, settings.main_key, settings.aux_key)
     if main_key is None:
-        view.problem = f"キー列 {settings.main_key} がありません"
+        view.problem = f"キー列 {show_column_name(settings.main_key)} がありません"
         return view
     aux_key = _resolve_key(aux.columns, settings.aux_key, settings.main_key)
     if aux_key is None:
-        view.problem = f"補助 CSV にキー列 {settings.aux_key} がありません"
+        view.problem = f"補助 CSV にキー列 {show_column_name(settings.aux_key)} がありません"
         return view
     hidden = find_columns(aux.columns, settings.hidden_columns)
     view.main_key, view.aux_key = main_key, aux_key
@@ -155,9 +151,9 @@ class CsvTableModel(QAbstractTableModel):
     def header_text(self, view_column: int) -> str:
         """列見出しの文字。日本語名の一覧があれば 2 段（上：日本語名、下：列名）。"""
         name = self.column_name(view_column)
-        shown = name
+        shown = show_column_name(name)  # 前後に空白のある列名は引用符で囲む
         if self._column_order[view_column] < 0 and self.aux is not None:
-            shown = self.aux.settings.header_prefix + name
+            shown = self.aux.settings.header_prefix + shown
         if not self.names:
             return shown
         return f"{self.names.lookup(name)}\n{shown}"

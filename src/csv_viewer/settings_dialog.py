@@ -51,6 +51,7 @@ from .settings import (
     MIN_CACHE_LIMIT_MB,
     MIN_FONT_SIZE,
 )
+from .table_data import show_column_name
 
 C_FILE_FILTER = "C のソース (*.c *.h *.cpp);;すべてのファイル (*)"
 CSV_FILE_FILTER = "CSV (*.csv);;すべてのファイル (*)"
@@ -402,16 +403,30 @@ class SettingsDialog(QDialog):
     def _key_combo(self, parent, current: str, candidates: list[str], placeholder: str) -> QComboBox:
         combo = QComboBox(parent)
         combo.setEditable(True)
-        combo.addItem("")
-        for name in candidates:
-            combo.addItem(name)
-        combo.setCurrentText(current)
+        combo.addItem("", "")
+        for name in candidates:  # 前後に空白のある列名は引用符で囲んで見せる（値は列名そのまま）
+            combo.addItem(show_column_name(name), name)
+        index = combo.findData(current) if current else 0
+        if index >= 0:
+            combo.setCurrentIndex(index)
+        else:
+            combo.setEditText(current)
         combo.lineEdit().setPlaceholderText(placeholder)
-        combo.setToolTip("列名の大文字小文字と前後の空白の違いは無視する。" + placeholder)
+        combo.setToolTip("列名は完全に一致する列（大文字小文字・前後の空白も区別する）。" + placeholder)
         return combo
 
+    @staticmethod
+    def _key_name(combo: QComboBox) -> str:
+        """キー列の欄の列名。候補から選んだなら引用符を外した列名、手で書いたならそのまま。"""
+        text = combo.currentText()
+        index = combo.findText(text)
+        if index >= 0:
+            return combo.itemData(index) or ""
+        return text if text.strip() else ""
+
     def _append_aux_column(self, name: str, shown: bool, missing: bool) -> None:
-        item = QListWidgetItem(f"{name}（補助 CSV にない列）" if missing else name)
+        label = show_column_name(name)
+        item = QListWidgetItem(f"{label}（補助 CSV にない列）" if missing else label)
         item.setData(Qt.ItemDataRole.UserRole, name)
         item.setFlags(
             Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsUserCheckable
@@ -424,8 +439,8 @@ class SettingsDialog(QDialog):
         self.aux_columns_list.addItem(item)
 
     def _add_hidden_column(self) -> None:
-        name = self.hide_edit.text().strip()
-        if not name:
+        name = self.hide_edit.text()
+        if not name.strip():
             return
         for i in range(self.aux_columns_list.count()):
             item = self.aux_columns_list.item(i)
@@ -459,8 +474,8 @@ class SettingsDialog(QDialog):
                 hidden.append(item.data(Qt.ItemDataRole.UserRole))
         return AuxSettings(
             file_name=self.aux_file_edit.text().strip(),
-            main_key=self.main_key_combo.currentText().strip(),
-            aux_key=self.aux_key_combo.currentText().strip(),
+            main_key=self._key_name(self.main_key_combo),
+            aux_key=self._key_name(self.aux_key_combo),
             header_prefix=self.header_prefix_edit.text(),
             row_prefix=self.row_prefix_edit.text(),
             hidden_columns=tuple(hidden),

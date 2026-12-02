@@ -12,28 +12,29 @@ def default_column_name(index: int) -> str:
 
 
 def clean_header(header: list[str], column_count: int) -> list[str]:
-    """ヘッダー行から列名を作る。前後の空白（全角も）は取り、空欄や足りない分は「列N」。"""
+    """ヘッダー行から列名を作る。列名はそのまま（前後の空白も残す）。空欄や足りない分は「列N」。"""
     names = []
     for i in range(column_count):
-        name = header[i].strip() if i < len(header) else ""
-        names.append(name or default_column_name(i))
+        name = header[i] if i < len(header) else ""
+        names.append(name if name.strip() else default_column_name(i))
     return names
 
 
 def find_column(columns: list[str], name: str) -> int | None:
     """列名 name の列番号。すべての機能で同じルールで探す。
 
-    前後の空白は無視し、完全一致の列を優先、なければ大文字小文字を区別しない一致。
-    当てはまる列が 2 つ以上なら左の列。見つからなければ None。
+    完全一致だけ（大文字小文字・前後の空白が違えば別の列）。
+    同じ名前の列が 2 つ以上なら左の列。見つからなければ None。
     """
-    name = name.strip()
-    if name in columns:
+    try:
         return columns.index(name)
-    folded = name.casefold()
-    for i, column in enumerate(columns):
-        if column.casefold() == folded:
-            return i
-    return None
+    except ValueError:
+        return None
+
+
+def show_column_name(name: str) -> str:
+    """画面に出す列名。前後に空白があれば見えるように引用符で囲む。"""
+    return f'"{name}"' if name != name.strip() else name
 
 
 def find_columns(columns: list[str], names) -> set[int]:
@@ -47,14 +48,18 @@ def find_columns(columns: list[str], names) -> set[int]:
 
 
 def duplicate_name_warning(columns: list[str]) -> str | None:
-    """大文字小文字を区別しないと同じになる列名があれば警告の文。"""
-    groups: dict[str, list[str]] = {}
+    """まったく同じ名前の列が 2 つ以上あれば警告の文。"""
+    seen: set[str] = set()
+    same: list[str] = []
     for name in columns:
-        groups.setdefault(name.casefold(), []).append(name)
-    same = [" / ".join(names) for names in groups.values() if len(names) > 1]
+        if name in seen and name not in same:
+            same.append(name)
+        seen.add(name)
     if not same:
         return None
-    return "同じ扱いになる列名があります（左の列を使います）: " + "、".join(same)
+    return "同じ名前の列があります（左の列を使います）: " + "、".join(
+        show_column_name(n) for n in same
+    )
 
 
 def to_number(text: str) -> float | None:
@@ -93,7 +98,7 @@ class TableData:
         self.column_count = column_count
         header = raw_rows[0] if raw_rows else []
         self.rows = raw_rows[1:]
-        # 列名の前後の空白は取る。空欄の列や、ヘッダーより列が多い行の分は「列N」と呼ぶ。
+        # 列名はそのまま。空欄の列や、ヘッダーより列が多い行の分は「列N」と呼ぶ。
         self.columns = clean_header(header, column_count)
         self._numeric: dict[int, bool] = {}
         self._changes: list[frozenset[int]] | None = None

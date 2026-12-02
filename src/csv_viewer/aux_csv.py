@@ -95,7 +95,7 @@ def load_aux(folder: Path, file_name: str) -> AuxTable | None:
             continue
         names = clean_header(result.rows[0], result.column_count)
         positions = []
-        for name in names:  # 列名は find_column と同じルールで合わせる（Date と date は同じ列）
+        for name in names:  # 列名は find_column と同じルール（完全一致）で合わせる
             index = find_column(columns, name)
             if index is None:
                 index = len(columns)

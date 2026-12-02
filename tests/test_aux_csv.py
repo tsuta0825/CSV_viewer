@@ -316,21 +316,26 @@ def test_window_change_filter_and_colors_with_aux(window, folder):
     assert menu.actions()[0].text() == "補助 CSV の行には色をつけられません"
 
 
-def test_key_name_falls_back_to_other_side_and_ignores_case(app, tmp_path):
-    # 補助のキー列は 2 列目で、名前の大文字小文字と空白がメインと違う
-    (tmp_path / "aux.csv").write_text("event, TIME \n操作B,09:01\n警報A,09:03\n", encoding="utf-8")
+def test_key_name_falls_back_to_other_side_exactly(app, tmp_path):
+    # 補助のキー列は 2 列目
+    (tmp_path / "aux.csv").write_text("event,time, TIME \n操作B,09:01,x\n警報A,09:03,y\n", encoding="utf-8")
     rows = [line.split(",") for line in MAIN.strip().split("\n")]
     data = TableData(rows, 5)
     aux = load_aux(tmp_path, "aux.csv")
 
     view = build_aux_view(data, aux, AuxSettings(file_name="aux.csv", main_key="time"))
     assert (view.main_key, view.aux_key, view.problem) == (0, 1, "")  # 補助は空欄 → メインと同じ名前
-    view = build_aux_view(data, aux, AuxSettings(file_name="aux.csv", aux_key="Time"))
+    view = build_aux_view(data, aux, AuxSettings(file_name="aux.csv", aux_key="time"))
     assert (view.main_key, view.aux_key, view.problem) == (0, 1, "")  # メインは空欄 → 補助と同じ名前
     view = build_aux_view(data, aux, AuxSettings(file_name="aux.csv", main_key="label"))
     assert (view.main_key, view.aux_key) == (2, 0)  # 補助に同じ名前がなければ 1 列目
     view = build_aux_view(data, aux, AuxSettings(file_name="aux.csv"))
     assert (view.main_key, view.aux_key) == (0, 0)  # 両方空欄なら両方 1 列目
+    # 名前が違っても指定すればキーにできる（" TIME " はメインの time と同じ列として扱う）
+    view = build_aux_view(data, aux, AuxSettings(file_name="aux.csv", main_key="time", aux_key=" TIME "))
+    assert (view.main_key, view.aux_key, view.problem) == (0, 2, "")
+    view = build_aux_view(data, aux, AuxSettings(file_name="aux.csv", main_key="time", aux_key="TIME"))
+    assert view.problem == "補助 CSV にキー列 TIME がありません"  # 大文字小文字・空白は区別する
 
 
 def test_show_column_name_quotes_spaces():
