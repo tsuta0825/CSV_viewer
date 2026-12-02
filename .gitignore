@@ -7,3 +7,7 @@ dist/
 *.spec
 samples/
 csv_viewer.ini
+csv_viewer.ini.old
+csv_viewer.toml
+csv_viewer.toml.broken
+csv_viewer_names.csv

@@ -110,13 +110,11 @@ def test_import_into_empty_list(app, monkeypatch, tmp_path):
 
 
 def test_manage_action_enabled_without_sets(app, tmp_path):
-    from PySide6.QtCore import QSettings
-
     from conftest import flush_deleted_objects
     from csv_viewer.main_window import MainWindow
     from csv_viewer.settings import AppSettings
 
-    settings = AppSettings(QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat))
+    settings = AppSettings(tmp_path / "settings.toml")
     window = MainWindow(settings)
     try:
         assert not settings.column_sets()

@@ -6,7 +6,7 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import Qt
 
 from conftest import flush_deleted_objects
 from csv_viewer.aux_csv import AuxSettings, check_aux_file_name, load_aux, max_key, merge_order
@@ -168,13 +168,12 @@ def test_model_only_priority_keeps_aux_columns(app, tmp_path):
 
 
 def test_aux_settings_round_trip(tmp_path: Path):
-    path = tmp_path / "c.ini"
-    s = AppSettings(QSettings(str(path), QSettings.Format.IniFormat))
+    path = tmp_path / "c.toml"
+    s = AppSettings(path)
     assert s.aux_settings() == AuxSettings()
-    value = AuxSettings("ev_#.csv", "time", "時刻", "[補助] ", "E", ("level", "メモ"))
+    value = AuxSettings("ev_#.csv", "time", " 時刻", "[補助] ", "E", ("level", "メモ"))  # キー列名の空白も残す
     s.set_aux_settings(value)
-    s.sync()
-    assert AppSettings(QSettings(str(path), QSettings.Format.IniFormat)).aux_settings() == value
+    assert AppSettings(path).aux_settings() == value
 
 
 def test_settings_dialog_aux_tab(app, monkeypatch):
@@ -212,7 +211,7 @@ def test_settings_dialog_aux_tab(app, monkeypatch):
 
 @pytest.fixture
 def window(app, tmp_path: Path):
-    settings = AppSettings(QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat))
+    settings = AppSettings(tmp_path / "settings.toml")
     win = MainWindow(settings)
     yield win
     win.close()

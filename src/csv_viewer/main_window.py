@@ -5,10 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, Qt, QTimer
+from PySide6.QtCore import QPoint, QRect, Qt, QTimer, QUrl
 from PySide6.QtGui import (
     QAction,
     QColor,
+    QDesktopServices,
     QGuiApplication,
     QIntValidator,
     QKeySequence,
@@ -50,7 +51,7 @@ from .loader import (
     load_csv,
 )
 from .priority_dialog import PriorityDialog
-from .settings import MAX_FONT_SIZE, MIN_FONT_SIZE, AppSettings
+from .settings import MAX_FONT_SIZE, MIN_FONT_SIZE, AppSettings, WindowGeometry
 from .settings_dialog import SettingsDialog
 
 from .table_data import FIXED_COLUMN_COUNT, TableData, duplicate_name_warning
@@ -118,6 +119,7 @@ class MainWindow(QMainWindow):
         self.color_rules: list[ColorRule] = self.settings.color_rules()
         self.column_names = ColumnNames(self.settings.column_names())
         self.change_filter_on = False  # 「変化した行だけ」。起動時はいつもオフ
+        self.change_highlight_on = False  # 「変化したセルを強調」。起動時はいつもオフ
         self.only_priority_on = False  # 「列セットの列だけ」。起動時はいつもオフ
         self.aux_on = False  # 「補助 CSV を差し込む」。起動時はいつもオフ
         self._aux_table: AuxTable | None = None  # 今のフォルダの補助 CSV（読んだら覚える）
@@ -125,6 +127,10 @@ class MainWindow(QMainWindow):
         # ファイルごとのメインのキーのいちばん大きい値（次のタブに差し込む範囲を決める）。
         self._max_keys: dict[Path, str | None] = {}
         self.max_cached_cells = self.settings.cache_limit_mb * 1_000_000 // BYTES_PER_CELL
+        self._pattern_in_use = self.settings.file_pattern
+        self.settings.on_conflict = self._ask_settings_conflict
+        self.settings.on_reloaded = lambda: QTimer.singleShot(0, self._apply_settings_from_file)
+        self.settings.on_error = lambda message: self.statusBar().showMessage(message, 8000)
 
         self.setWindowTitle(APP_TITLE)
         self.setAcceptDrops(True)
@@ -138,13 +144,13 @@ class MainWindow(QMainWindow):
         self._filter_timer.setInterval(FILTER_DELAY_MS)
         self._filter_timer.timeout.connect(self._apply_filter)
 
-        geometry = self.settings.geometry
-        if geometry is None or not self.restoreGeometry(geometry):
-            self.resize(1200, 760)
+        self._restore_window(self.settings.window)
         self._update_actions()
         self._refresh_set_combo()
         self._refresh_exclude_combo()
         self._update_aux_action()
+        if self.settings.problem:
+            QTimer.singleShot(0, self._show_settings_problem)
 
     # ---- 画面の組み立て ----
 
@@ -196,11 +202,22 @@ class MainWindow(QMainWindow):
         self.change_filter_action.setStatusTip(tip)
         self.change_filter_action.setCheckable(True)
         self.change_filter_action.toggled.connect(self.set_change_filter)
+        self.change_highlight_action = QAction("変化したセルを強調", self)
+        self.change_highlight_action.setShortcut(QKeySequence("Ctrl+Shift+D"))
+        tip = (
+            "すぐ上の行から値が変わったセルを「変化した行だけ」と同じように強調する。"
+            "行は減らさない (Ctrl+Shift+D)"
+        )
+        self.change_highlight_action.setToolTip(tip)
+        self.change_highlight_action.setStatusTip(tip)
+        self.change_highlight_action.setCheckable(True)
+        self.change_highlight_action.toggled.connect(self.set_change_highlight)
         self.change_settings_action = self._action(
             "変化フィルタの設定…", self.edit_change_filter,
             tip="変化を比べない列（除外リスト）を作って選ぶ",
         )
         view_menu.addAction(self.change_filter_action)
+        view_menu.addAction(self.change_highlight_action)
         view_menu.addAction(self.change_settings_action)
         self.aux_action = QAction("補助 CSV を差し込む", self)
         self.aux_action.setShortcut(QKeySequence("Ctrl+R"))
@@ -256,6 +273,15 @@ class MainWindow(QMainWindow):
             "設定…", self.open_settings, "Ctrl+,", "文字サイズ・列の日本語名・メモリの上限 (Ctrl+,)"
         )
         settings_menu.addAction(self.settings_action)
+        settings_menu.addSeparator()
+        settings_menu.addAction(self._action(
+            "設定ファイルを開く", self.open_settings_file,
+            tip="設定ファイル（TOML）をメモ帳などで開く。直したら「設定ファイルを読み直す」",
+        ))
+        settings_menu.addAction(self._action(
+            "設定ファイルを読み直す", self.reload_settings_file,
+            tip="手で直した設定ファイルと日本語名のファイルを読み直して反映する",
+        ))
 
         # ---- ヘルプ ----
         help_menu = bar.addMenu("ヘルプ(&H)")
@@ -295,12 +321,13 @@ class MainWindow(QMainWindow):
         toolbar.addSeparator()
 
         toolbar.addAction(self.change_filter_action)
+        toolbar.addAction(self.change_highlight_action)
         toolbar.addWidget(QLabel(" 除外: "))
         self.exclude_combo = QComboBox(self)
         self.exclude_combo.setMinimumWidth(160)
         self.exclude_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.exclude_combo.setToolTip(
-            "変化した行だけを表示するとき、比べない列（除外リスト）を選ぶ。作るのは「変化フィルタの設定…」"
+            "変化した行だけ・変化したセルの強調で比べない列（除外リスト）を選ぶ。作るのは「変化フィルタの設定…」"
         )
         self.exclude_combo.activated.connect(self._on_exclude_combo_activated)
         toolbar.addWidget(self.exclude_combo)
@@ -393,6 +420,7 @@ class MainWindow(QMainWindow):
                 ("Ctrl+- / Ctrl+ホイール下", "文字を小さく"),
                 ("Ctrl+F", "列名フィルタ欄へ（列名・日本語名に含む列だけを表示）"),
                 ("Ctrl+D", "変化した行だけ表示（オン／オフ）"),
+                ("Ctrl+Shift+D", "変化したセルを強調（オン／オフ。行は減らさない）"),
                 ("Ctrl+R", "補助 CSV を差し込む（オン／オフ）"),
                 ("Ctrl+G", "番号へ移動の欄へ"),
                 ("Ctrl+Tab / Ctrl+PgDn", "次のタブ"),
@@ -482,7 +510,6 @@ class MainWindow(QMainWindow):
             self.set_file_pattern(dialog.file_pattern())
         if dialog.aux_settings() != self.settings.aux_settings():
             self.set_aux_settings(dialog.aux_settings())
-        self.settings.annotate()
 
     @property
     def file_label(self) -> str:
@@ -492,6 +519,7 @@ class MainWindow(QMainWindow):
     def set_file_pattern(self, pattern: str) -> None:
         """読み込むファイル名の形を変え、今のフォルダをすぐ読み直す。"""
         self.settings.file_pattern = pattern
+        self._pattern_in_use = self.settings.file_pattern
         self.open_action.setToolTip(f"{self.file_label} が入ったフォルダを開く (Ctrl+O)")
         self.open_action.setStatusTip(self.open_action.toolTip())
         if self.folder is None:
@@ -732,7 +760,7 @@ class MainWindow(QMainWindow):
                 names=self.column_names,
             )
             model.set_priority(self._priority(), self.only_priority_on)
-            model.set_view(state.filter_text, self._change_excluded())
+            model.set_view(state.filter_text, self._change_excluded(), self._highlight_excluded())
             state.model = model
 
     # ---- フィルタ ----
@@ -766,7 +794,7 @@ class MainWindow(QMainWindow):
         if text == state.filter_text:
             return
         state.filter_text = text
-        state.model.set_view(text, self._change_excluded())
+        state.model.set_view(text, self._change_excluded(), self._highlight_excluded())
         self._update_status()
 
     # ---- 変化フィルタ ----
@@ -775,6 +803,16 @@ class MainWindow(QMainWindow):
         """変化フィルタがオフなら None。オンなら、使う除外リストの列名（除外なしなら空）。"""
         if not self.change_filter_on:
             return None
+        return self._active_excluded()
+
+    def _highlight_excluded(self) -> frozenset[str] | None:
+        """変化したセルの強調がオフなら None。オンなら、使う除外リストの列名（変化フィルタと同じ）。"""
+        if not self.change_highlight_on:
+            return None
+        return self._active_excluded()
+
+    def _active_excluded(self) -> frozenset[str]:
+        """使っている除外リストの列名（除外なしなら空）。"""
         sets = self.settings.exclude_sets()
         index = find_by_name(sets, self.settings.active_exclude_set)
         return frozenset(sets[index].columns) if index is not None else frozenset()
@@ -785,17 +823,19 @@ class MainWindow(QMainWindow):
         if model is None:
             return
         excluded = self._change_excluded()
+        highlight = self._highlight_excluded()
         aux_changed = not self._aux_matches(model)
-        if (
-            model.filter_text == state.filter_text
-            and model.change_excluded == excluded
-            and not aux_changed
-        ):
+        view_changed = (
+            model.filter_text != state.filter_text
+            or model.change_excluded != excluded
+            or model.highlight_excluded != highlight
+        )
+        if not view_changed and not aux_changed:
             return
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            if model.filter_text != state.filter_text or model.change_excluded != excluded:
-                model.set_view(state.filter_text, excluded)
+            if view_changed:
+                model.set_view(state.filter_text, excluded, highlight)
             if aux_changed:
                 model.set_aux(self._aux_view_for(model))
         finally:
@@ -818,6 +858,18 @@ class MainWindow(QMainWindow):
         if on == self.change_filter_on:
             return
         self.change_filter_on = on
+        self._apply_change_filter()
+
+    def set_change_highlight(self, on: bool) -> None:
+        """変化したセルの強調のオン／オフ。比べ方は変化フィルタと同じ（除外リストも同じ）で、行は減らさない。"""
+        on = bool(on)
+        if self.change_highlight_action.isChecked() != on:
+            self.change_highlight_action.blockSignals(True)
+            self.change_highlight_action.setChecked(on)
+            self.change_highlight_action.blockSignals(False)
+        if on == self.change_highlight_on:
+            return
+        self.change_highlight_on = on
         self._apply_change_filter()
 
     def set_active_exclude_set(self, name: str) -> None:
@@ -1293,6 +1345,8 @@ class MainWindow(QMainWindow):
             rows = f"変化あり {model.visible_row_count:,} / {total:,} 行"
         else:
             rows = f"{total:,} 行"
+        if model.highlight_excluded is not None:
+            rows += "（変化したセルを強調）"
         if model.only_priority or state.filter_text:
             columns = f"表示 {model.columnCount():,} / {model.table.column_count:,} 列" + (
                 "（列名フィルタ中）" if state.filter_text else ""
@@ -1342,6 +1396,86 @@ class MainWindow(QMainWindow):
             self.open_folder(folder)
 
     def closeEvent(self, event):
-        self.settings.geometry = self.saveGeometry()
-        self.settings.annotate()  # 保存して、INI に説明を書き足す
+        rect = self.normalGeometry() if self.isMaximized() else self.geometry()
+        if rect.width() > 0 and rect.height() > 0:
+            self.settings.window = WindowGeometry(
+                rect.x(), rect.y(), rect.width(), rect.height(), self.isMaximized()
+            )
         super().closeEvent(event)
+
+    # ---- 設定ファイル ----
+
+    def _restore_window(self, geometry: WindowGeometry | None) -> None:
+        """保存した位置と大きさに戻す。どの画面にも入らない位置なら初期の大きさ。"""
+        if geometry is not None:
+            rect = QRect(geometry.x, geometry.y, geometry.width, geometry.height)
+            if any(s.availableGeometry().intersects(rect) for s in QGuiApplication.screens()):
+                self.setGeometry(rect)
+                if geometry.maximized:
+                    self.setWindowState(self.windowState() | Qt.WindowState.WindowMaximized)
+                return
+        self.resize(1200, 760)
+
+    def _ask_settings_conflict(self) -> bool:
+        """設定ファイルが外で変わっていたら聞く。読み直すなら True。"""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle("設定ファイル")
+        box.setText(
+            f"設定ファイル {self.settings.path.name} が、アプリの外で変更されています。\n"
+            "どちらを使いますか？"
+        )
+        reload_button = box.addButton("読み直す（手で直した内容を使う）", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("上書きする（アプリの内容で保存する）", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(reload_button)
+        box.exec()
+        return box.clickedButton() is reload_button
+
+    def _show_settings_problem(self) -> None:
+        """設定の読み込みで困ったことを知らせる（待たせない）。"""
+        if not self.settings.problem:
+            return
+        self.statusBar().showMessage(self.settings.problem, 15000)
+        box = QMessageBox(QMessageBox.Icon.Warning, "設定ファイル", self.settings.problem, parent=self)
+        box.setModal(False)
+        box.show()
+
+    def open_settings_file(self) -> None:
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.settings.path))):
+            QMessageBox.information(self, "設定ファイル", f"設定ファイルの場所:\n{self.settings.path}")
+
+    def reload_settings_file(self) -> None:
+        """手で直した設定ファイルを読み直し、画面に反映する。"""
+        self.settings.reload()
+        self._apply_settings_from_file()
+        if self.settings.problem:
+            self._show_settings_problem()
+        else:
+            self.statusBar().showMessage("設定ファイルを読み直しました", 4000)
+
+    def _apply_settings_from_file(self) -> None:
+        """読み直した設定を画面に反映する。"""
+        self.color_rules = self.settings.color_rules()
+        self.column_names = ColumnNames(self.settings.column_names())
+        self.max_cached_cells = self.settings.cache_limit_mb * 1_000_000 // BYTES_PER_CELL
+        for state in self.states:
+            if state.model is not None:
+                state.model.set_rules(self.color_rules)
+                state.model.set_names(self.column_names)
+        size = self.settings.font_size or self.default_font_size
+        if size != self.font_size:
+            self.set_font_size(size)
+        if not self._priority():
+            self.only_priority_on = False
+        self._apply_columns()
+        self._refresh_set_combo()
+        self._refresh_exclude_combo()
+        self._forget_aux()
+        if not self.settings.aux_settings().file_name:
+            self.aux_on = False
+        self._update_aux_action()
+        if self.settings.file_pattern != self._pattern_in_use:
+            self.set_file_pattern(self.settings.file_pattern)
+        else:
+            self._apply_change_filter()
+        self._evict_old_tabs()

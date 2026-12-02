@@ -6,7 +6,6 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QSettings
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication
 
@@ -18,7 +17,7 @@ from csv_viewer.settings import AppSettings
 
 @pytest.fixture
 def window(app, tmp_path: Path):
-    settings = AppSettings(QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat))
+    settings = AppSettings(tmp_path / "settings.toml")
     win = MainWindow(settings)
     yield win
     win.close()
@@ -251,14 +250,11 @@ def test_current_tab_is_kept_even_if_over_limit(window, folder):
 
 
 def test_cache_limit_setting(tmp_path):
-    qs = QSettings(str(tmp_path / "c.ini"), QSettings.Format.IniFormat)
-    assert AppSettings(qs).cache_limit_mb == 1000
-    qs.setValue("cache_limit_mb", "2500")
-    assert AppSettings(qs).cache_limit_mb == 2500
-    qs.setValue("cache_limit_mb", "abc")
-    assert AppSettings(qs).cache_limit_mb == 1000
-    qs.setValue("cache_limit_mb", "5")
-    assert AppSettings(qs).cache_limit_mb == 100
+    path = tmp_path / "c.toml"
+    assert AppSettings(path).cache_limit_mb == 1000
+    for text, expected in (("2500", 2500), ('"abc"', 1000), ("5", 100)):
+        path.write_text(f"[files]\ncache_limit_mb = {text}\n", encoding="utf-8")
+        assert AppSettings(path).cache_limit_mb == expected
 
 
 def background(window, view_row):
@@ -397,13 +393,13 @@ def test_font_size_changes_rows_widths_and_persists(window, folder, tmp_path):
 
 
 def test_font_size_setting_ignores_bad_values(tmp_path):
-    qs = QSettings(str(tmp_path / "f.ini"), QSettings.Format.IniFormat)
-    assert AppSettings(qs).font_size is None
-    for bad in ("abc", "2", "100"):
-        qs.setValue("font_size", bad)
-        assert AppSettings(qs).font_size is None
-    qs.setValue("font_size", "12")
-    assert AppSettings(qs).font_size == 12
+    path = tmp_path / "f.toml"
+    assert AppSettings(path).font_size is None
+    for bad in ('"abc"', "2", "100", "0"):
+        path.write_text(f"[display]\nfont_size = {bad}\n", encoding="utf-8")
+        assert AppSettings(path).font_size is None
+    path.write_text("[display]\nfont_size = 12\n", encoding="utf-8")
+    assert AppSettings(path).font_size == 12
 
 
 def test_japanese_names_show_in_two_line_header_and_dialogs(window, folder, tmp_path):
@@ -582,8 +578,50 @@ def test_file_pattern_change_reloads_folder(window, folder):
     window.set_file_pattern("NONE_#.csv")
     assert "NONE_数字.csv が見つかりませんでした" in window.placeholder.text()
 
-    window.settings._s.setValue("file_pattern", "壊れた値")  # # がない値は標準に戻す
+    path = window.settings.path
+    path.write_text(
+        path.read_text(encoding="utf-8").replace('file_pattern = "NONE_#.csv"', 'file_pattern = "壊れた値"'),
+        encoding="utf-8",
+    )
+    window.reload_settings_file()  # # がない値は標準に戻し、フォルダを読み直す
     assert window.settings.file_pattern == "OC_#.csv"
+    assert "OC_数字.csv" in window.open_action.toolTip()
+
+
+def test_settings_file_reload_and_conflict(window, folder, monkeypatch):
+    window.open_folder(folder)
+    path = window.settings.path
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace("columns = []", 'columns = ["amount"]', 1), encoding="utf-8")
+    window.reload_settings_file()  # 手で直した優先列が反映される
+    assert window.settings.priority() == ["amount"]
+    assert "読み直しました" in window.statusBar().currentMessage()
+
+    # アプリを開いたまま外で直し、アプリが書こうとしたら聞く
+    path.write_text(path.read_text(encoding="utf-8").replace("font_size = 0", "font_size = 15"), encoding="utf-8")
+    monkeypatch.setattr(window, "_ask_settings_conflict", lambda: True)
+    window.settings.on_conflict = window._ask_settings_conflict
+    window.set_priority([])
+    assert window.settings.priority() == ["amount"]  # 読み直したので、アプリの変更は捨てる
+    assert window.settings.font_size == 15
+
+
+def test_window_position_is_saved_as_numbers(app, tmp_path):
+    from csv_viewer.settings import WindowGeometry
+
+    settings = AppSettings(tmp_path / "w.toml")
+    settings.window = WindowGeometry(50, 60, 700, 500, False)
+    win = MainWindow(settings)
+    assert (win.width(), win.height()) == (700, 500)
+    win.resize(800, 600)
+    win.close()
+    assert AppSettings(tmp_path / "w.toml").window.width == 800
+    win.deleteLater()
+
+    settings.window = WindowGeometry(-99999, -99999, 700, 500, False)  # どの画面にも入らない
+    other = MainWindow(settings)
+    assert (other.width(), other.height()) == (1200, 760)
+    other.deleteLater()
 
 
 def test_settings_dialog_rejects_bad_file_pattern(app, monkeypatch):

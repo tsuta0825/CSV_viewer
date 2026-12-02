@@ -6,7 +6,7 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import Qt
 
 from conftest import flush_deleted_objects
 from csv_viewer.change_filter_dialog import EXCLUDE_FORMAT, ChangeFilterDialog
@@ -82,12 +82,11 @@ def test_export_import_uses_own_format():
 
 
 def test_settings_round_trip(tmp_path: Path):
-    path = tmp_path / "c.ini"
-    s = AppSettings(QSettings(str(path), QSettings.Format.IniFormat))
+    path = tmp_path / "c.toml"
+    s = AppSettings(path)
     s.set_exclude_sets([ColumnSet("毎回", ["tick", "時刻"])])
     s.active_exclude_set = "毎回"
-    s.sync()
-    again = AppSettings(QSettings(str(path), QSettings.Format.IniFormat))
+    again = AppSettings(path)
     assert again.exclude_sets() == [ColumnSet("毎回", ["tick", "時刻"])]
     assert again.active_exclude_set == "毎回"
 
@@ -164,7 +163,7 @@ def test_dialog_without_table(app):
 
 @pytest.fixture
 def window(app, tmp_path: Path):
-    settings = AppSettings(QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat))
+    settings = AppSettings(tmp_path / "settings.toml")
     win = MainWindow(settings)
     yield win
     win.close()
@@ -237,6 +236,47 @@ def test_changed_cells_are_marked_only_when_on(window, folder):
     assert not model.index(row, tick).data(CHANGED_ROLE)  # 除外した列は目立たせない
     assert not model.index(0, speed).data(CHANGED_ROLE)  # 先頭の行
     assert not model.index(row, model.view_column(5)).data(CHANGED_ROLE)  # mode は変わっていない
+
+
+def test_highlight_marks_changed_cells_and_keeps_all_rows(window, folder):
+    window.settings.set_exclude_sets([ColumnSet("毎回", ["tick"])])
+    window.set_active_exclude_set("毎回")
+    window.open_folder(folder)
+    assert not window.change_highlight_action.isChecked()  # 起動時はオフ
+
+    window.change_highlight_action.trigger()  # Ctrl+Shift+D と同じ
+    assert window.change_highlight_on and not window.change_filter_on
+    model = window.table.model()
+    assert shown_rows(window) == [0, 1, 2, 3, 4, 5]  # 行は減らさない
+    speed, tick, mode = model.view_column(4), model.view_column(3), model.view_column(5)
+    assert model.index(4, speed).data(CHANGED_ROLE)  # 1000 → 1200
+    assert not model.index(1, speed).data(CHANGED_ROLE)  # 1,000 と 1000 は同じ
+    assert model.index(2, mode).data(CHANGED_ROLE)  # ON → OFF
+    assert not model.index(1, tick).data(CHANGED_ROLE)  # 除外リストの列は強調しない
+    assert not model.index(0, speed).data(CHANGED_ROLE)  # 先頭の行
+    assert "6 行（変化したセルを強調）" in window.status_label.text()
+
+    window.filter_edit.setText("note")  # 列名フィルタ中は表示している列だけを比べる
+    window._flush_filter()
+    model = window.table.model()
+    assert shown_rows(window) == [0, 1, 2, 3, 4, 5]
+    assert model.index(4, model.view_column(6)).data(CHANGED_ROLE)
+    window.filter_edit.setText("")
+    window._flush_filter()
+
+    window.set_change_filter(True)  # 両方オン: 行は変化フィルタで減り、強調も続く
+    model = window.table.model()
+    assert shown_rows(window) == [0, 2, 4, 5]
+    window.set_change_filter(False)
+    assert shown_rows(window) == [0, 1, 2, 3, 4, 5]
+    assert window.table.model().index(4, speed).data(CHANGED_ROLE)  # 強調はまだオン
+
+    window.tab_bar.setCurrentIndex(1)  # オン／オフは全タブ共通
+    assert window.table.model().index(4, speed).data(CHANGED_ROLE)
+
+    window.set_change_highlight(False)
+    assert not window.table.model().index(4, speed).data(CHANGED_ROLE)
+    assert not window.change_highlight_action.isChecked()
 
 
 def test_window_reload_and_new_window_start_off(window, folder, tmp_path):

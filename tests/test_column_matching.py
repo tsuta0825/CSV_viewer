@@ -6,7 +6,6 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QSettings
 
 from conftest import flush_deleted_objects
 from csv_viewer.aux_csv import AuxSettings, load_aux
@@ -103,7 +102,7 @@ def test_header_quotes_names_with_spaces():
 
 @pytest.fixture
 def window(app, tmp_path: Path):
-    settings = AppSettings(QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat))
+    settings = AppSettings(tmp_path / "settings.toml")
     win = MainWindow(settings)
     yield win
     win.close()

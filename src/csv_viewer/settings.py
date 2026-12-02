@@ -1,10 +1,13 @@
 """アプリの設定の保存と読み込み。
 
-レジストリは使わず、INI ファイル（csv_viewer.ini）に保存する。置き場所は exe と同じフォルダ
+レジストリは使わず、TOML ファイル（csv_viewer.toml）に保存する。列の日本語名は件数が多いので、
+隣の csv_viewer_names.csv（BOM 付き UTF-8）に分けて置く。置き場所は exe と同じフォルダ
 （開発中はプロジェクトのフォルダ）。そこに書き込めないときは %APPDATA%\\csv_viewer\\ に置く。
 
-Qt の QSettings は INI を書き直すたびにコメントを消すので、終了時と設定画面を閉じたときに
-annotate() で各項目の上に説明（; で始まる行。読むときは無視される）を書き足す。
+- 設定を変えるたびにファイル全体を書き直す。説明のコメントは毎回付け直す（手で書いたコメントは残らない）。
+- 書く前に、読み込んだ後に外でファイルが変わっていないかを確かめ、変わっていれば on_conflict で聞く。
+- 読めない TOML は .broken に名前を変えて残し、標準の設定で始める（problem に理由）。
+- csv_viewer.toml がなく前の csv_viewer.ini があれば、1 回だけ移して ini は .ini.old に名前を変える。
 """
 
 from __future__ import annotations
@@ -12,121 +15,46 @@ from __future__ import annotations
 import json
 import os
 import sys
+import tomllib
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QSettings
-
 from .aux_csv import DEFAULT_ROW_PREFIX, AuxSettings, check_aux_file_name
-from .coloring import ColorRule, rules_from_json, rules_to_json
+from .coloring import OPERATORS, ColorRule, rules_from_json, rules_to_json
 from .column_names import (
     DEFAULT_ARRAY_NAME,
     DEFAULT_COLUMN_FIELD,
     DEFAULT_JAPANESE_FIELD,
     DEFAULT_STRUCT_TYPE,
     CSourceSpec,
+    load_names_csv,
     names_from_json,
-    names_to_json,
+    save_names_csv,
 )
-from .column_sets import ColumnSet, sets_from_json, sets_to_json
+from .column_sets import ColumnSet, sets_from_json
 from .loader import DEFAULT_FILE_PATTERN, check_file_pattern
 
 ORGANIZATION = "csv_viewer"
 APPLICATION = "csv_viewer"
-SETTINGS_FILE_NAME = "csv_viewer.ini"
+SETTINGS_FILE_NAME = "csv_viewer.toml"
+NAMES_FILE_NAME = "csv_viewer_names.csv"
+OLD_SETTINGS_FILE_NAME = "csv_viewer.ini"
 DEFAULT_CACHE_LIMIT_MB = 1000
 MIN_CACHE_LIMIT_MB = 100
 MIN_FONT_SIZE = 6
 MAX_FONT_SIZE = 32
 
-# INI に書き足す説明。キー → 説明の行。並びは INI の中の並びと関係ない。
-KEY_COMMENTS: dict[str, list[str]] = {
-    "c_struct_type": [
-        "日本語名を読む C のソースで、構造体の型名。設定画面（設定 → 設定… → 日本語名）でも変えられる。",
-        f"「型名 配列名[] = {{ ... }};」の型名の部分。標準は {DEFAULT_STRUCT_TYPE}",
-    ],
-    "c_array_name": [
-        "日本語名を読む C のソースで、配列の名前。標準は " + DEFAULT_ARRAY_NAME,
-    ],
-    "c_column_name_field": [
-        "配列の各要素 { ... } の何番目（1 始まり）に CSV の列名が入っているか。標準は "
-        f"{DEFAULT_COLUMN_FIELD}",
-    ],
-    "c_japanese_name_field": [
-        "配列の各要素 { ... } の何番目（1 始まり）に日本語名が入っているか。標準は "
-        f"{DEFAULT_JAPANESE_FIELD}",
-    ],
-    "c_source_file": [
-        "日本語名を読む C のソースファイルの場所。設定画面（設定 → 設定… → 日本語名）で選ぶ。",
-    ],
-    "column_names": [
-        "覚えている列名と日本語名の一覧（[[列名, 日本語名], ...] の JSON）。",
-        "設定画面の「C ファイルから取得」や「インポート…」で入れ替わる。手で直すより CSV で取り込む方が安全。",
-    ],
-    "font_size": [
-        f"表の文字サイズ（pt、{MIN_FONT_SIZE}〜{MAX_FONT_SIZE}）。空欄なら Windows の標準のサイズ。",
-    ],
-    "file_pattern": [
-        "読み込むファイル名の形。# が番号の部分（例: OC_#.csv、LOG_#.csv、OC_#_result.csv）。",
-        f"大文字小文字は区別しない。標準は {DEFAULT_FILE_PATTERN}。設定画面（設定 → 設定… → その他）でも変えられる。",
-    ],
-    "aux_file_name": [
-        "差し込む補助 CSV のファイル名（開いたフォルダの直下から読む）。空欄なら差し込みを使わない。",
-        "# を入れると（例: event_#.csv）、当てはまるファイルを番号の順につなげて 1 つの補助 CSV にする。",
-    ],
-    "aux_main_key": ["補助 CSV を差し込むときの、メインの CSV のキー列の列名。空欄なら aux_key と同じ名前の列（なければ 1 列目）。完全一致（大文字小文字・前後の空白も区別する）。"],
-    "aux_key": ["補助 CSV のキー列の列名。空欄なら aux_main_key と同じ名前の列（なければ 1 列目）。完全一致（大文字小文字・前後の空白も区別する）。"],
-    "aux_header_prefix": ["補助の列の見出しの頭に付ける文字（例: [補助] ）。空欄なら列名そのまま。"],
-    "aux_row_prefix": [f"補助の行の行番号の頭に付ける文字。標準は {DEFAULT_ROW_PREFIX}"],
-    "aux_hidden_columns": ["表示しない補助の列の列名（JSON 配列）。"],
-    "cache_limit_mb": [
-        "読み込んだ CSV をメモリに残しておく上限（MB の目安）。超えたら長く見ていないタブから捨てる。",
-        f"標準は {DEFAULT_CACHE_LIMIT_MB}、最小 {MIN_CACHE_LIMIT_MB}。設定画面（設定 → 設定… → その他）でも変えられる。",
-    ],
-    "last_folder": ["前回開いたフォルダ（「フォルダを開く…」の最初の場所に使うだけ。自動では読まない）。"],
-    "sets_file_folder": ["列セットや日本語名をインポート／エクスポートしたときのフォルダ。"],
-    "priority": ["今の優先列（固定列のすぐ右に並べる列名の JSON 配列）。"],
-    "column_sets": ["列セット（名前を付けた優先列の並び）の一覧。「列セット」の「管理…」で編集する。"],
-    "color_rules": ["行の色のルールの一覧。「色のルール…」で編集する。"],
-    "exclude_sets": [
-        "変化フィルタの除外リスト（名前と、変化を比べない列名の一覧）。「変化フィルタの設定…」で編集する。",
-    ],
-    "active_exclude_set": [
-        "変化フィルタで使う除外リストの名前。空欄なら「除外なし」（固定列のほかは全列を比べる）。",
-    ],
-    "window_geometry": ["ウィンドウの大きさと位置（アプリが書く値。消すと初期の大きさに戻る）。"],
-}
 
-# 値がなくても標準の値で書き出しておく項目（INI を開けば変えられる項目が分かるように）。
-DEFAULT_VALUES: dict[str, object] = {
-    "c_struct_type": DEFAULT_STRUCT_TYPE,
-    "c_array_name": DEFAULT_ARRAY_NAME,
-    "c_column_name_field": DEFAULT_COLUMN_FIELD,
-    "c_japanese_name_field": DEFAULT_JAPANESE_FIELD,
-    "c_source_file": "",
-    "column_names": "[]",
-    "font_size": "",
-    "cache_limit_mb": DEFAULT_CACHE_LIMIT_MB,
-    "file_pattern": DEFAULT_FILE_PATTERN,
-    "aux_file_name": "",
-    "aux_main_key": "",
-    "aux_key": "",
-    "aux_header_prefix": "",
-    "aux_row_prefix": DEFAULT_ROW_PREFIX,
-    "aux_hidden_columns": "[]",
-    "last_folder": "",
-    "sets_file_folder": "",
-    "priority": "[]",
-    "column_sets": "[]",
-    "color_rules": "[]",
-    "exclude_sets": "[]",
-    "active_exclude_set": "",
-}
+@dataclass(frozen=True)
+class WindowGeometry:
+    """ウィンドウの位置と大きさ（最大化する前の大きさ）。"""
 
-FILE_COMMENT = [
-    "CSV ビュアー（csv_viewer）の設定ファイル。",
-    "各項目の上の ; で始まる行は説明で、アプリは読みません。アプリを閉じてから書き換えてください。",
-    "このファイルを消すと、すべての設定が初期状態に戻ります。",
-]
+    x: int
+    y: int
+    width: int
+    height: int
+    maximized: bool = False
 
 
 def _is_writable_dir(folder: Path) -> bool:
@@ -154,224 +82,645 @@ def default_settings_path() -> Path:
     return fallback / SETTINGS_FILE_NAME
 
 
-def annotate_ini_text(text: str) -> str:
-    """INI の文字列に説明コメントを書き足す（前に書いた説明は消してから書き直す）。"""
-    lines = [line for line in text.splitlines() if not line.lstrip().startswith(";")]
-    while lines and not lines[0].strip():
-        lines.pop(0)
-    out = ["; " + line for line in FILE_COMMENT] + [""]
-    for line in lines:
-        key = line.split("=", 1)[0].strip() if "=" in line and not line.startswith("[") else ""
-        if key in KEY_COMMENTS:
-            if out and out[-1].strip() and not out[-1].startswith("["):
-                out.append("")
-            out.extend("; " + comment for comment in KEY_COMMENTS[key])
-        out.append(line)
-    return "\n".join(out) + "\n"
+# ---- 値（ファイルの中身を Python の値にしたもの） ----
 
 
-class AppSettings:
-    def __init__(self, settings: QSettings | None = None):
-        self._s = settings or QSettings(str(default_settings_path()), QSettings.Format.IniFormat)
+def default_values() -> dict:
+    """すべての項目の標準の値。"""
+    return {
+        "font_size": None,
+        "file_pattern": DEFAULT_FILE_PATTERN,
+        "cache_limit_mb": DEFAULT_CACHE_LIMIT_MB,
+        "priority": [],
+        "column_sets": [],
+        "active_exclude_set": "",
+        "exclude_sets": [],
+        "color_rules": [],
+        "aux": AuxSettings(),
+        "c_source_file": "",
+        "c_source_spec": CSourceSpec(),
+        "window": None,
+        "last_folder": "",
+        "sets_file_folder": "",
+    }
 
-    # QSettings はリストや真偽値の戻り値の型が環境で揺れるため、文字列で保存する。
 
-    def _int(self, key: str, default: int) -> int:
+def _text(value, default: str = "") -> str:
+    return value if isinstance(value, str) else default
+
+
+def _int(value, default: int) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else default
+
+
+def _names(value) -> list[str]:
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+
+
+def _table(data: dict, key: str) -> dict:
+    value = data.get(key)
+    return value if isinstance(value, dict) else {}
+
+
+def _tables(value) -> list[dict]:
+    return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
+
+
+def values_from_toml(data: dict) -> dict:
+    """TOML を読んだ辞書から値を作る。形の違う値や知らない項目は無視して標準の値にする。"""
+    values = default_values()
+    display = _table(data, "display")
+    size = _int(display.get("font_size"), 0)
+    values["font_size"] = size if MIN_FONT_SIZE <= size <= MAX_FONT_SIZE else None
+
+    files = _table(data, "files")
+    pattern = _text(files.get("file_pattern"), DEFAULT_FILE_PATTERN).strip()
+    values["file_pattern"] = pattern if check_file_pattern(pattern) is None else DEFAULT_FILE_PATTERN
+    values["cache_limit_mb"] = max(
+        MIN_CACHE_LIMIT_MB, _int(files.get("cache_limit_mb"), DEFAULT_CACHE_LIMIT_MB)
+    )
+
+    values["priority"] = _names(_table(data, "priority").get("columns"))
+    values["column_sets"] = sets_from_json(json.dumps(_tables(data.get("column_sets"))))
+    exclude = _table(data, "exclude")
+    values["active_exclude_set"] = _text(exclude.get("active"))
+    values["exclude_sets"] = sets_from_json(json.dumps(_tables(exclude.get("sets"))))
+
+    rules = []
+    for rule in _tables(data.get("color_rules")):
+        rule = dict(rule)
+        rule["conditions"] = [
+            {**c, "op": c.get("test", c.get("op", ""))} for c in _tables(rule.get("conditions"))
+        ]
+        rules.append(rule)
+    values["color_rules"] = rules_from_json(json.dumps(rules, ensure_ascii=False))
+
+    aux = _table(data, "aux")
+    file_name = _text(aux.get("file_name")).strip()
+    values["aux"] = AuxSettings(
+        file_name="" if check_aux_file_name(file_name) else file_name,
+        main_key=_text(aux.get("main_key")),
+        aux_key=_text(aux.get("aux_key")),
+        header_prefix=_text(aux.get("header_prefix")),
+        row_prefix=_text(aux.get("row_prefix"), DEFAULT_ROW_PREFIX),
+        hidden_columns=tuple(_names(aux.get("hidden_columns"))),
+    )
+
+    source = _table(data, "c_source")
+    values["c_source_file"] = _text(source.get("file"))
+    values["c_source_spec"] = CSourceSpec(
+        struct_type=_text(source.get("struct_type")).strip() or DEFAULT_STRUCT_TYPE,
+        array_name=_text(source.get("array_name")).strip() or DEFAULT_ARRAY_NAME,
+        column_field=_int(source.get("column_field"), DEFAULT_COLUMN_FIELD),
+        japanese_field=_int(source.get("japanese_field"), DEFAULT_JAPANESE_FIELD),
+    )
+
+    window = _table(data, "window")
+    width, height = _int(window.get("width"), 0), _int(window.get("height"), 0)
+    if width > 0 and height > 0:
+        values["window"] = WindowGeometry(
+            _int(window.get("x"), 0),
+            _int(window.get("y"), 0),
+            width,
+            height,
+            window.get("maximized") is True,
+        )
+
+    state = _table(data, "state")
+    values["last_folder"] = _text(state.get("last_folder"))
+    values["sets_file_folder"] = _text(state.get("sets_file_folder"))
+    return values
+
+
+# ---- 書き出し ----
+
+
+def toml_string(text: str) -> str:
+    """TOML の文字列。JSON の書き方と同じだが、DEL は TOML ではそのまま書けないので逃がす。"""
+    return json.dumps(text, ensure_ascii=False).replace("\x7f", "\\u007f")
+
+
+def toml_names(names) -> str:
+    """文字列の配列。長いときは 1 行に 1 つずつ書く。"""
+    items = [toml_string(name) for name in names]
+    one_line = "[" + ", ".join(items) + "]"
+    if len(one_line) <= 80:
+        return one_line
+    return "[\n" + "".join(f"    {item},\n" for item in items) + "]"
+
+
+def _comments(lines: list[str]) -> list[str]:
+    return ["# " + line for line in lines]
+
+
+def _op_list() -> list[str]:
+    return [f"  {op}: {label}" for op, label, _count in OPERATORS]
+
+
+FILE_COMMENT = [
+    "CSV ビュアー（csv_viewer）の設定ファイル（TOML 形式）。",
+    "# で始まる行は説明で、アプリは読みません。アプリは設定を変えるたびにこのファイルを書き直し、",
+    "説明は付け直します（自分で書いたコメントや並べ替えは残りません）。",
+    "アプリを開いたまま書き換えたときは、「設定」→「設定ファイルを読み直す」で読み込めます。",
+    "このファイルを消すと、すべての設定が初期状態に戻ります。",
+    f"列の日本語名は隣の {NAMES_FILE_NAME}（1 列目が列名、2 列目が日本語名）にあります。",
+]
+
+
+def values_to_toml(values: dict) -> str:
+    """値を、説明のコメント付きの TOML にする。標準の値の項目もすべて書く。"""
+    out: list[str] = _comments(FILE_COMMENT)
+
+    def section(name: str, comment: list[str]) -> None:
+        out.append("")
+        out.extend(_comments(comment))
+        out.append(f"[{name}]")
+
+    def item(key: str, value: str, comment: list[str] | None = None) -> None:
+        if comment:
+            out.extend(_comments(comment))
+        out.append(f"{key} = {value}")
+
+    section("display", ["表示"])
+    item(
+        "font_size",
+        str(values["font_size"] or 0),
+        [f"表の文字サイズ（pt、{MIN_FONT_SIZE}〜{MAX_FONT_SIZE}）。0 なら Windows の標準のサイズ。"],
+    )
+
+    section("files", ["読み込むファイル"])
+    item(
+        "file_pattern",
+        toml_string(values["file_pattern"]),
+        [
+            "読み込むファイル名の形。# が番号の部分（例: OC_#.csv、LOG_#.csv、OC_#_result.csv）。",
+            f"大文字小文字は区別しない。標準は {DEFAULT_FILE_PATTERN}。",
+        ],
+    )
+    item(
+        "cache_limit_mb",
+        str(values["cache_limit_mb"]),
+        [
+            "読み込んだ CSV をメモリに残しておく上限（MB の目安）。超えたら長く見ていないタブから捨てる。",
+            f"標準は {DEFAULT_CACHE_LIMIT_MB}、最小 {MIN_CACHE_LIMIT_MB}。",
+        ],
+    )
+
+    section("priority", ["優先列（固定列のすぐ右に並べる列）"])
+    item("columns", toml_names(values["priority"]), ["列名の一覧。列名は完全一致（大文字小文字・前後の空白も区別する）。"])
+
+    out.append("")
+    out.extend(
+        _comments(
+            [
+                "列セット（名前を付けた優先列の並び）。1 つごとに [[column_sets]] を書く。",
+                "上から 9 個までは Ctrl+1〜Ctrl+9 で切り替える。「列」→「列セットの管理…」でも編集できる。",
+                "例:",
+                "  [[column_sets]]",
+                '  name = "売上"',
+                '  columns = ["sales", "cost"]',
+            ]
+        )
+    )
+    for column_set in values["column_sets"]:
+        out.append("[[column_sets]]")
+        item("name", toml_string(column_set.name))
+        item("columns", toml_names(column_set.columns))
+        out.append("")
+
+    section(
+        "exclude",
+        [
+            "変化フィルタ（変化した行だけ・変化したセルを強調）の除外リスト。",
+            "除外リストは 1 つごとに [[exclude.sets]] を書く（name と、変化を比べない列名の columns）。",
+            "「表示」→「変化フィルタの設定…」でも編集できる。",
+        ],
+    )
+    item(
+        "active",
+        toml_string(values["active_exclude_set"]),
+        ["使う除外リストの名前。空欄なら「除外なし」（固定列のほかは全列を比べる）。"],
+    )
+    for exclude_set in values["exclude_sets"]:
+        out.append("")
+        out.append("[[exclude.sets]]")
+        item("name", toml_string(exclude_set.name))
+        item("columns", toml_names(exclude_set.columns))
+
+    out.append("")
+    out.extend(
+        _comments(
+            [
+                "行の色のルール。1 つごとに [[color_rules]] を書き、条件は [[color_rules.conditions]] で 1 つずつ書く",
+                "（条件がすべて当てはまる行に色をつける）。「行の色」→「色のルール…」でも編集できる。",
+                "test に使えるもの:",
+                *_op_list(),
+                "value2 は between の上の値。",
+            ]
+        )
+    )
+    for rule in values["color_rules"]:
+        out.append("[[color_rules]]")
+        item("name", toml_string(rule.name))
+        item("color", toml_string(rule.color))
+        item("enabled", "true" if rule.enabled else "false")
+        for condition in rule.conditions:
+            out.append("  [[color_rules.conditions]]")
+            out.append(f"  column = {toml_string(condition.column)}")
+            out.append(f"  test = {toml_string(condition.op)}")
+            out.append(f"  value = {toml_string(condition.value)}")
+            if condition.value2:
+                out.append(f"  value2 = {toml_string(condition.value2)}")
+        out.append("")
+
+    aux: AuxSettings = values["aux"]
+    section("aux", ["補助 CSV の差し込み（「設定」→「設定…」→「補助 CSV」でも変えられる）"])
+    item(
+        "file_name",
+        toml_string(aux.file_name),
+        [
+            "差し込む補助 CSV のファイル名（開いたフォルダの直下から読む）。空欄なら差し込みを使わない。",
+            "# を入れると（例: event_#.csv）、当てはまるファイルを番号の順につなげて 1 つの補助 CSV にする。",
+        ],
+    )
+    item(
+        "main_key",
+        toml_string(aux.main_key),
+        [
+            "メインの CSV のキー列の列名。空欄なら aux_key と同じ名前の列（なければ 1 列目）。",
+            "列名は完全一致（大文字小文字・前後の空白も区別する）。",
+        ],
+    )
+    item(
+        "aux_key",
+        toml_string(aux.aux_key),
+        [
+            "補助 CSV のキー列の列名。空欄なら main_key と同じ名前の列（なければ 1 列目）。",
+            'メインと名前が違ってもよい（例: main_key = "date"、aux_key = " date"）。',
+        ],
+    )
+    item("header_prefix", toml_string(aux.header_prefix), ["補助の列の見出しの頭に付ける文字。空欄なら列名そのまま。"])
+    item("row_prefix", toml_string(aux.row_prefix), [f"補助の行の行番号の頭に付ける文字。標準は {DEFAULT_ROW_PREFIX}"])
+    item("hidden_columns", toml_names(aux.hidden_columns), ["表示しない補助の列の列名の一覧。"])
+
+    spec: CSourceSpec = values["c_source_spec"]
+    section("c_source", ["列の日本語名を取り出す C のソース（「設定」→「設定…」→「日本語名」でも変えられる）"])
+    item("file", toml_string(values["c_source_file"]), ["C のソースファイルの場所。"])
+    item(
+        "struct_type",
+        toml_string(spec.struct_type),
+        [f"「型名 配列名[] = {{ ... }};」の型名の部分。標準は {DEFAULT_STRUCT_TYPE}"],
+    )
+    item("array_name", toml_string(spec.array_name), [f"配列の名前。標準は {DEFAULT_ARRAY_NAME}"])
+    item(
+        "column_field",
+        str(spec.column_field),
+        [f"配列の各要素 {{ ... }} の何番目（1 始まり）に CSV の列名が入っているか。標準は {DEFAULT_COLUMN_FIELD}"],
+    )
+    item(
+        "japanese_field",
+        str(spec.japanese_field),
+        [f"配列の各要素 {{ ... }} の何番目（1 始まり）に日本語名が入っているか。標準は {DEFAULT_JAPANESE_FIELD}"],
+    )
+
+    window: WindowGeometry | None = values["window"]
+    section(
+        "window",
+        ["ウィンドウの位置と大きさ（終了時にアプリが書く。width か height が 0 なら初期の大きさ）"],
+    )
+    item("x", str(window.x if window else 0))
+    item("y", str(window.y if window else 0))
+    item("width", str(window.width if window else 0))
+    item("height", str(window.height if window else 0))
+    item("maximized", "true" if window and window.maximized else "false")
+
+    section("state", ["アプリが覚えておくだけの値"])
+    item(
+        "last_folder",
+        toml_string(values["last_folder"]),
+        ["前回開いたフォルダ（「フォルダを開く…」の最初の場所に使うだけ。自動では読まない）。"],
+    )
+    item(
+        "sets_file_folder",
+        toml_string(values["sets_file_folder"]),
+        ["列セットや日本語名をインポート／エクスポートしたときのフォルダ。"],
+    )
+    return "\n".join(out).replace("\n\n\n", "\n\n") + "\n"
+
+
+# ---- 前の INI から移す ----
+
+
+def values_from_old_ini(path: Path) -> tuple[dict, list[tuple[str, str]]]:
+    """前の csv_viewer.ini（QSettings の INI）の値と日本語名。ウィンドウの位置は移さない。"""
+    from PySide6.QtCore import QSettings
+
+    s = QSettings(str(path), QSettings.Format.IniFormat)
+
+    def text(key: str, default: str = "") -> str:
+        value = s.value(key, default)
+        return default if value is None else str(value)
+
+    def number(key: str, default: int) -> int:
         try:
-            return int(str(self._s.value(key, default)))
+            return int(text(key, str(default)))
         except ValueError:
             return default
 
+    def names(key: str) -> list[str]:
+        try:
+            value = json.loads(text(key, "[]"))
+        except json.JSONDecodeError:
+            return []
+        return [str(v) for v in value] if isinstance(value, list) else []
+
+    values = default_values()
+    size = number("font_size", 0)
+    values["font_size"] = size if MIN_FONT_SIZE <= size <= MAX_FONT_SIZE else None
+    pattern = text("file_pattern", DEFAULT_FILE_PATTERN).strip()
+    values["file_pattern"] = pattern if check_file_pattern(pattern) is None else DEFAULT_FILE_PATTERN
+    values["cache_limit_mb"] = max(MIN_CACHE_LIMIT_MB, number("cache_limit_mb", DEFAULT_CACHE_LIMIT_MB))
+    values["priority"] = names("priority") if s.contains("priority") else names("priority_header")
+    values["column_sets"] = sets_from_json(text("column_sets", "[]"))
+    values["active_exclude_set"] = text("active_exclude_set")
+    values["exclude_sets"] = sets_from_json(text("exclude_sets", "[]"))
+    values["color_rules"] = rules_from_json(text("color_rules", "[]"))
+    file_name = text("aux_file_name").strip()
+    values["aux"] = AuxSettings(
+        file_name="" if check_aux_file_name(file_name) else file_name,
+        main_key=text("aux_main_key"),
+        aux_key=text("aux_key"),
+        header_prefix=text("aux_header_prefix"),
+        row_prefix=text("aux_row_prefix", DEFAULT_ROW_PREFIX),
+        hidden_columns=tuple(names("aux_hidden_columns")),
+    )
+    values["c_source_file"] = text("c_source_file")
+    values["c_source_spec"] = CSourceSpec(
+        struct_type=text("c_struct_type").strip() or DEFAULT_STRUCT_TYPE,
+        array_name=text("c_array_name").strip() or DEFAULT_ARRAY_NAME,
+        column_field=number("c_column_name_field", DEFAULT_COLUMN_FIELD),
+        japanese_field=number("c_japanese_name_field", DEFAULT_JAPANESE_FIELD),
+    )
+    values["last_folder"] = text("last_folder")
+    values["sets_file_folder"] = text("sets_file_folder")
+    return values, names_from_json(text("column_names", "[]"))
+
+
+def _rename_aside(path: Path, suffix: str) -> Path:
+    """path を path+suffix に名前を変えて残す（同じ名前があれば上書き）。"""
+    target = path.with_name(path.name + suffix)
+    os.replace(path, target)
+    return target
+
+
+class AppSettings:
+    """設定の値を持ち、変えるたびに TOML ファイルに書く。
+
+    on_conflict: 書く前にファイルが外で変わっていたら呼ぶ。True を返せば読み直す（アプリの変更は捨てる）、
+                 False なら上書きする。None なら上書きする。
+    on_reloaded: on_conflict で読み直したあとに呼ぶ（画面に反映するため）。
+    on_error: 書けなかったときに理由を渡して呼ぶ。
+    """
+
+    def __init__(self, path: Path | str | None = None):
+        self.path = Path(path) if path is not None else default_settings_path()
+        self.names_path = self.path.with_name(NAMES_FILE_NAME)
+        self.problem = ""  # 読み込みで困ったこと（起動時に知らせる）。なければ空
+        self.on_conflict: Callable[[], bool] | None = None
+        self.on_reloaded: Callable[[], None] | None = None
+        self.on_error: Callable[[str], None] | None = None
+        self._values = default_values()
+        self._names: list[tuple[str, str]] = []
+        self._written: bytes | None = None  # 最後に読んだか書いたファイルの中身
+        self._load()
+
+    # ---- 読み込み・書き出し ----
+
+    def _load(self) -> None:
+        self.problem = ""
+        old = self.path.with_name(OLD_SETTINGS_FILE_NAME)
+        if not self.path.exists() and old.exists():
+            self._migrate(old)
+            return
+        self._values = default_values()
+        self._names = self._load_names()
+        if not self.path.exists():
+            self._write()  # 項目がすべて分かるよう、標準の値で作っておく
+            return
+        try:
+            data = self.path.read_bytes()
+            parsed = tomllib.loads(data.decode("utf-8-sig"))
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+            self._set_aside_broken(error)
+            return
+        self._values = values_from_toml(parsed)
+        self._written = data
+
+    def _load_names(self) -> list[tuple[str, str]]:
+        if not self.names_path.exists():
+            return []
+        try:
+            return load_names_csv(self.names_path)
+        except ValueError as error:
+            self.problem = f"日本語名のファイル {self.names_path.name} を読めませんでした: {error}"
+            return []
+
+    def _set_aside_broken(self, error: Exception) -> None:
+        try:
+            broken = _rename_aside(self.path, ".broken")
+            kept = f"{broken.name} に名前を変えて残し、"
+        except OSError:
+            kept = ""
+        self.problem = (
+            f"設定ファイル {self.path.name} を読めませんでした（{error}）。"
+            f"{kept}標準の設定で始めました。"
+        )
+        self._values = default_values()
+        self._written = None
+        self._write()
+
+    def _migrate(self, old: Path) -> None:
+        try:
+            self._values, self._names = values_from_old_ini(old)
+        except Exception as error:  # noqa: BLE001  移せなくても標準の設定で起動する
+            self.problem = f"前の設定ファイル {old.name} を移せませんでした（{error}）。"
+            self._values, self._names = default_values(), []
+        self._write()
+        if self._names:
+            self._write_names()
+        try:
+            _rename_aside(old, ".old")
+        except OSError:
+            pass
+
+    def reload(self) -> None:
+        """ファイルから読み直す（手で直した内容を使う）。"""
+        self._written = None
+        self._load()
+
+    def _write(self) -> None:
+        data = values_to_toml(self._values).encode("utf-8")
+        try:
+            self.path.write_bytes(data)
+        except OSError as error:
+            if self.on_error is not None:
+                self.on_error(f"設定ファイルを保存できませんでした: {error}")
+            return
+        self._written = data
+
+    def _changed_outside(self) -> bool:
+        if self._written is None or not self.path.exists():
+            return False
+        try:
+            return self.path.read_bytes() != self._written
+        except OSError:
+            return False
+
+    def save(self) -> None:
+        """今の値をファイルに書く。外で変わっていたら聞く（読み直すなら書かない）。"""
+        if self._changed_outside() and self.on_conflict is not None and self.on_conflict():
+            self.reload()
+            if self.on_reloaded is not None:
+                self.on_reloaded()
+            return
+        self._write()
+
+    def _set(self, key: str, value) -> None:
+        if self._values[key] == value:
+            return
+        self._values[key] = value
+        self.save()
+
+    def _write_names(self) -> None:
+        try:
+            save_names_csv(self.names_path, self._names)
+        except OSError as error:
+            if self.on_error is not None:
+                self.on_error(f"日本語名のファイルを保存できませんでした: {error}")
+
+    # ---- 値 ----
+
     @property
     def last_folder(self) -> str:
-        return str(self._s.value("last_folder", "") or "")
+        return self._values["last_folder"]
 
     @last_folder.setter
     def last_folder(self, value: str) -> None:
-        self._s.setValue("last_folder", value)
+        self._set("last_folder", str(value))
 
     @property
     def sets_file_folder(self) -> str:
         """列セットや日本語名をインポート／エクスポートしたときのフォルダ。"""
-        return str(self._s.value("sets_file_folder", "") or "")
+        return self._values["sets_file_folder"]
 
     @sets_file_folder.setter
     def sets_file_folder(self, value: str) -> None:
-        self._s.setValue("sets_file_folder", value)
+        self._set("sets_file_folder", str(value))
 
     @property
     def font_size(self) -> int | None:
-        """表の文字サイズ（pt）。保存がなければ None（OS の標準）。"""
-        try:
-            value = int(str(self._s.value("font_size", "")))
-        except ValueError:
-            return None
-        return value if MIN_FONT_SIZE <= value <= MAX_FONT_SIZE else None
+        """表の文字サイズ（pt）。決めていなければ None（OS の標準）。"""
+        return self._values["font_size"]
 
     @font_size.setter
     def font_size(self, value: int) -> None:
-        self._s.setValue("font_size", int(value))
+        value = int(value)
+        self._set("font_size", value if MIN_FONT_SIZE <= value <= MAX_FONT_SIZE else None)
 
     def priority(self) -> list[str]:
-        # "priority_header" は、ヘッダーの切り替えがあった頃の保存名。
-        raw = self._s.value("priority", self._s.value("priority_header", "[]"))
-        try:
-            value = json.loads(str(raw))
-        except json.JSONDecodeError:
-            return []
-        return [str(name) for name in value] if isinstance(value, list) else []
+        return list(self._values["priority"])
 
     def set_priority(self, names: list[str]) -> None:
-        self._s.setValue("priority", json.dumps(names, ensure_ascii=False))
+        self._set("priority", [str(n) for n in names])
 
     @property
     def cache_limit_mb(self) -> int:
-        """読み込んだ CSV をメモリに残しておく上限（MB の目安）。ini の cache_limit_mb で変えられる。"""
-        return max(MIN_CACHE_LIMIT_MB, self._int("cache_limit_mb", DEFAULT_CACHE_LIMIT_MB))
+        """読み込んだ CSV をメモリに残しておく上限（MB の目安）。"""
+        return self._values["cache_limit_mb"]
 
     @cache_limit_mb.setter
     def cache_limit_mb(self, value: int) -> None:
-        self._s.setValue("cache_limit_mb", max(MIN_CACHE_LIMIT_MB, int(value)))
+        self._set("cache_limit_mb", max(MIN_CACHE_LIMIT_MB, int(value)))
 
     @property
     def file_pattern(self) -> str:
-        """読み込むファイル名の形（# が番号）。おかしな値なら標準の形。"""
-        value = str(self._s.value("file_pattern", DEFAULT_FILE_PATTERN) or "").strip()
-        return value if check_file_pattern(value) is None else DEFAULT_FILE_PATTERN
+        """読み込むファイル名の形（# が番号）。"""
+        return self._values["file_pattern"]
 
     @file_pattern.setter
     def file_pattern(self, value: str) -> None:
-        self._s.setValue("file_pattern", value.strip())
-
-    # ---- 補助 CSV ----
+        value = value.strip()
+        self._set("file_pattern", value if check_file_pattern(value) is None else DEFAULT_FILE_PATTERN)
 
     def aux_settings(self) -> AuxSettings:
-        def text(key: str, default: str = "") -> str:
-            value = self._s.value(key, default)
-            return default if value is None else str(value)
-
-        file_name = text("aux_file_name").strip()
-        if check_aux_file_name(file_name):
-            file_name = ""
-        try:
-            hidden = json.loads(text("aux_hidden_columns", "[]"))
-        except json.JSONDecodeError:
-            hidden = []
-        if not isinstance(hidden, list):
-            hidden = []
-        return AuxSettings(
-            file_name=file_name,
-            main_key=text("aux_main_key").strip(),
-            aux_key=text("aux_key").strip(),
-            header_prefix=text("aux_header_prefix"),
-            row_prefix=text("aux_row_prefix", DEFAULT_ROW_PREFIX),
-            hidden_columns=tuple(str(name) for name in hidden),
-        )
+        return self._values["aux"]
 
     def set_aux_settings(self, value: AuxSettings) -> None:
-        self._s.setValue("aux_file_name", value.file_name.strip())
-        self._s.setValue("aux_main_key", value.main_key.strip())
-        self._s.setValue("aux_key", value.aux_key.strip())
-        self._s.setValue("aux_header_prefix", value.header_prefix)
-        self._s.setValue("aux_row_prefix", value.row_prefix)
-        self._s.setValue(
-            "aux_hidden_columns", json.dumps(list(value.hidden_columns), ensure_ascii=False)
-        )
+        # キー列の列名は空白も含めてそのまま（列名は完全一致で探す）。
+        self._set("aux", AuxSettings(
+            file_name=value.file_name.strip(),
+            main_key=value.main_key,
+            aux_key=value.aux_key,
+            header_prefix=value.header_prefix,
+            row_prefix=value.row_prefix,
+            hidden_columns=tuple(value.hidden_columns),
+        ))
 
     def color_rules(self) -> list[ColorRule]:
-        return rules_from_json(str(self._s.value("color_rules", "[]")))
+        return rules_from_json(rules_to_json(self._values["color_rules"]))
 
     def set_color_rules(self, rules: list[ColorRule]) -> None:
-        self._s.setValue("color_rules", rules_to_json(rules))
+        self._set("color_rules", rules_from_json(rules_to_json(rules)))
 
     def column_sets(self) -> list[ColumnSet]:
-        return sets_from_json(str(self._s.value("column_sets", "[]")))
+        return [ColumnSet(s.name, list(s.columns)) for s in self._values["column_sets"]]
 
     def set_column_sets(self, sets: list[ColumnSet]) -> None:
-        self._s.setValue("column_sets", sets_to_json(sets))
-
-    # ---- 変化フィルタ ----
+        self._set("column_sets", [ColumnSet(s.name, list(s.columns)) for s in sets])
 
     def exclude_sets(self) -> list[ColumnSet]:
-        return sets_from_json(str(self._s.value("exclude_sets", "[]")))
+        return [ColumnSet(s.name, list(s.columns)) for s in self._values["exclude_sets"]]
 
     def set_exclude_sets(self, sets: list[ColumnSet]) -> None:
-        self._s.setValue("exclude_sets", sets_to_json(sets))
+        self._set("exclude_sets", [ColumnSet(s.name, list(s.columns)) for s in sets])
 
     @property
     def active_exclude_set(self) -> str:
         """使う除外リストの名前。空なら除外なし。"""
-        return str(self._s.value("active_exclude_set", "") or "")
+        return self._values["active_exclude_set"]
 
     @active_exclude_set.setter
     def active_exclude_set(self, name: str) -> None:
-        self._s.setValue("active_exclude_set", name)
-
-    # ---- 日本語名 ----
+        self._set("active_exclude_set", str(name))
 
     def c_source_spec(self) -> CSourceSpec:
-        return CSourceSpec(
-            struct_type=str(self._s.value("c_struct_type", DEFAULT_STRUCT_TYPE) or "").strip()
-            or DEFAULT_STRUCT_TYPE,
-            array_name=str(self._s.value("c_array_name", DEFAULT_ARRAY_NAME) or "").strip()
-            or DEFAULT_ARRAY_NAME,
-            column_field=self._int("c_column_name_field", DEFAULT_COLUMN_FIELD),
-            japanese_field=self._int("c_japanese_name_field", DEFAULT_JAPANESE_FIELD),
-        )
+        return self._values["c_source_spec"]
 
     def set_c_source_spec(self, spec: CSourceSpec) -> None:
-        self._s.setValue("c_struct_type", spec.struct_type)
-        self._s.setValue("c_array_name", spec.array_name)
-        self._s.setValue("c_column_name_field", int(spec.column_field))
-        self._s.setValue("c_japanese_name_field", int(spec.japanese_field))
+        self._set("c_source_spec", spec)
 
     @property
     def c_source_file(self) -> str:
-        return str(self._s.value("c_source_file", "") or "")
+        return self._values["c_source_file"]
 
     @c_source_file.setter
     def c_source_file(self, value: str) -> None:
-        self._s.setValue("c_source_file", value)
+        self._set("c_source_file", str(value))
 
     def column_names(self) -> list[tuple[str, str]]:
-        return names_from_json(str(self._s.value("column_names", "[]")))
+        return list(self._names)
 
     def set_column_names(self, entries: list[tuple[str, str]]) -> None:
-        self._s.setValue("column_names", names_to_json(entries))
-
-    # ---- ウィンドウ ----
+        entries = [(str(c), str(j)) for c, j in entries]
+        if entries == self._names:
+            return
+        self._names = entries
+        self._write_names()
 
     @property
-    def geometry(self) -> QByteArray | None:
-        value = self._s.value("window_geometry")
-        return value if isinstance(value, QByteArray) else None
+    def window(self) -> WindowGeometry | None:
+        return self._values["window"]
 
-    @geometry.setter
-    def geometry(self, value: QByteArray) -> None:
-        self._s.setValue("window_geometry", value)
-
-    # ---- 書き出し ----
-
-    def sync(self) -> None:
-        self._s.sync()
-
-    def write_defaults(self) -> None:
-        """まだない項目を標準の値で書いておく。"""
-        for key, value in DEFAULT_VALUES.items():
-            if not self._s.contains(key):
-                self._s.setValue(key, value)
-
-    def annotate(self) -> None:
-        """標準の値を書き、保存して、INI に説明コメントを書き足す。"""
-        self.write_defaults()
-        self._s.sync()
-        if self._s.format() != QSettings.Format.IniFormat:
-            return
-        path = Path(self._s.fileName())
-        try:
-            text = path.read_text(encoding="utf-8")
-            annotated = annotate_ini_text(text)
-            if annotated != text:
-                path.write_text(annotated, encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            pass  # 説明が書けなくても設定は保存済み
+    @window.setter
+    def window(self, value: WindowGeometry | None) -> None:
+        self._set("window", value)

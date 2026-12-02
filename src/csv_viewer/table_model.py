@@ -130,6 +130,8 @@ class CsvTableModel(QAbstractTableModel):
         self.filter_text = ""  # 列名フィルタ。列名・日本語名にこの文字を含む列（と固定列）だけを表示する
         # 変化フィルタ。None ならオフ。オンなら除外する列名の集まり。
         self.change_excluded: frozenset[str] | None = None
+        # 変化したセルの強調。None ならオフ。オンなら除外する列名の集まり（行は減らさない）。
+        self.highlight_excluded: frozenset[str] | None = None
         self._change_columns: set[int] = set()  # 比べている元の列番号（目立たせる列）
         # 補助 CSV の差し込み。None ならオフ（problem があるときも差し込まない）。
         self.aux: AuxView | None = None
@@ -274,7 +276,7 @@ class CsvTableModel(QAbstractTableModel):
         return sum(1 for row in self._row_order if row < 0)
 
     def is_changed_cell(self, view_row: int, view_column: int) -> bool:
-        """変化フィルタがオンで、このセルが比べる列にあり、上の行から値が変わっていれば True。"""
+        """変化フィルタか強調がオンで、このセルが比べる列にあり、上の行から値が変わっていれば True。"""
         column = self._column_order[view_column]
         if column not in self._change_columns:
             return False
@@ -284,13 +286,22 @@ class CsvTableModel(QAbstractTableModel):
     # ---- 状態の変更 ----
 
     def set_filter_text(self, filter_text: str) -> None:
-        self.set_view(filter_text, self.change_excluded)
+        self.set_view(filter_text, self.change_excluded, self.highlight_excluded)
 
-    def set_view(self, filter_text: str, change_excluded: frozenset[str] | None) -> None:
-        """列名フィルタと変化フィルタ（None でオフ、オンなら除外する列名）を決めて列と行を選び直す。"""
+    def set_view(
+        self,
+        filter_text: str,
+        change_excluded: frozenset[str] | None,
+        highlight_excluded: frozenset[str] | None = None,
+    ) -> None:
+        """列名フィルタ・変化フィルタ・変化したセルの強調を決めて列と行を選び直す。
+
+        change_excluded と highlight_excluded は None でオフ、オンなら除外する列名。
+        """
         self.beginResetModel()
         self.filter_text = filter_text
         self.change_excluded = change_excluded
+        self.highlight_excluded = highlight_excluded
         self._column_order = self._compute_columns(self.priority, self.only_priority)
         self._select_rows()
         self.endResetModel()
@@ -327,17 +338,24 @@ class CsvTableModel(QAbstractTableModel):
             name = self.table.columns[column]
         return needle in name.casefold() or needle in self.names.lookup(name).casefold()
 
+    @property
+    def compares_changes(self) -> bool:
+        """変化フィルタか変化したセルの強調がオン（上の行と比べている）なら True。"""
+        return self.change_excluded is not None or self.highlight_excluded is not None
+
     def _select_rows(self) -> None:
-        if self.change_excluded is None:
+        excluded = self.change_excluded if self.change_excluded is not None else self.highlight_excluded
+        if excluded is None:
             columns = None
             self._change_columns = set()
         else:
-            columns = self.table.compared_columns(self.change_excluded)
+            columns = self.table.compared_columns(excluded)
             if self.only_priority or self.filter_text:  # 表示している列だけを比べる
                 shown = set(self._column_order)
                 columns = [c for c in columns if c in shown]
             self._change_columns = set(columns)
-        main_rows = self.table.row_order(columns)
+        # 行を減らすのは変化フィルタだけ。強調だけなら全部の行を残す。
+        main_rows = self.table.row_order(columns if self.change_excluded is not None else None)
         aux = self._active_aux()
         if aux is None:
             self._row_order = main_rows
@@ -357,7 +375,7 @@ class CsvTableModel(QAbstractTableModel):
         self.beginResetModel()
         self._column_order = order
         self.only_priority = only_priority
-        if self.change_excluded is not None:
+        if self.compares_changes:
             self._select_rows()  # 表示している列だけを比べるときは、比べる列も変わる
         self.endResetModel()
 

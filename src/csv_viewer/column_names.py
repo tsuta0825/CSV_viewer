@@ -7,7 +7,7 @@ C のソースでは、次のような構造体の配列から「列名」と「
         ...
     };
 
-型名・配列名・何番目の要素を使うかは設定（csv_viewer.ini）で変えられる。
+型名・配列名・何番目の要素を使うかは設定（csv_viewer.toml の [c_source]）で変えられる。
 """
 
 from __future__ import annotations
