@@ -1234,7 +1234,10 @@ class MainWindow(QMainWindow):
         )
         if self.folder is None:
             message += "（フォルダを開くと色をつけます）"
-        self.statusBar().showMessage(message, 10000)
+        special = pattern.special_summary(self.settings.pattern_settings())
+        if special:
+            message += "   " + "／".join(special)
+        self.statusBar().showMessage(message, 15000)
         if pattern.warnings:
             box = QMessageBox(
                 QMessageBox.Icon.Information,
@@ -1261,12 +1264,14 @@ class MainWindow(QMainWindow):
         return main_key_column(data, self.settings.aux_settings())
 
     def _apply_pattern(self, model: CsvTableModel) -> None:
+        """試験パターンの時刻の行を塗る。色は特殊な列の値ごとの色か、標準の色。"""
         if self._pattern is None:
             if model.pattern_rows:
-                model.set_pattern(frozenset(), None)
+                model.set_pattern({})
             return
-        rows = pattern_rows(model.table, self._pattern_time_column(model.table), self._pattern.time_set)
-        model.set_pattern(rows, self.settings.pattern_settings().color)
+        times = pattern_rows(model.table, self._pattern_time_column(model.table), self._pattern.time_set)
+        colors = self._pattern.time_colors(self.settings.pattern_settings())
+        model.set_pattern({row: colors[time] for row, time in times.items()})
 
     def _apply_pattern_all(self) -> None:
         for model in self._models():

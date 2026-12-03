@@ -3,7 +3,7 @@
 「表示」タブ: 表の文字サイズ。
 「日本語名」タブ: C のソースから列の日本語名を取得する・CSV でインポート／エクスポートする。
 「補助 CSV」タブ: 差し込む補助 CSV のファイル名・キー列・見出しと行番号の頭の文字・表示しない列。
-「試験パターン」タブ: xlsm のどこから時刻と列名を読むか、比べる時刻の列、塗る色。
+「試験パターン」タブ: xlsm のどこから時刻と列名を読むか、比べる時刻の列、塗る色、特殊な列（値ごとの色）。
 「その他」タブ: 読み込むファイル名の形、メモリの上限。
 OK を押すまで、ここでの変更はアプリに反映しない。
 """
@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -47,7 +48,13 @@ from .column_names import (
     save_names_csv,
 )
 from .loader import DEFAULT_FILE_PATTERN, check_file_pattern, describe_file_pattern
-from .pattern_import import PatternSettings, check_cell
+from .pattern_import import (
+    DEFAULT_PATTERN_COLOR,
+    PatternSettings,
+    SpecialColumn,
+    check_cell,
+    value_key,
+)
 from .settings import (
     DEFAULT_CACHE_LIMIT_MB,
     MAX_FONT_SIZE,
@@ -371,8 +378,208 @@ class SettingsDialog(QDialog):
         form.addRow("時刻の先頭のセル:", self.time_cell_edit)
         form.addRow("列名の先頭のセル:", self.column_cell_edit)
         form.addRow("メインの時刻の列:", self.time_column_combo)
-        form.addRow("塗る色:", self.pattern_color_button)
+        form.addRow("塗る色（標準）:", self.pattern_color_button)
+        form.addRow(self._build_special_box(page, settings.special))
         return page
+
+    # ---- 試験パターン: 特殊な列 ----
+
+    def _build_special_box(self, page: QWidget, special: tuple[SpecialColumn, ...]) -> QWidget:
+        """特殊な列の一覧（上ほど優先）と、選んだ列の「値 → 色」の表。"""
+        box = QWidget(page)
+        # [列名, [[値, 色], ...]] の並び。表の中身は選び直すときと OK のときに書き戻す。
+        self._specials: list[list] = [[s.column, [list(pair) for pair in s.colors]] for s in special]
+        self._special_shown = -1
+
+        note = QLabel(
+            "特殊な列（列名で指定）は優先列に入れず、その値ごとに時刻の行の色を変えます。"
+            "値がないか、一覧にない値の時刻は標準の色です。上の列ほど優先します。",
+            box,
+        )
+        note.setWordWrap(True)
+        self.special_list = QListWidget(box)
+        self.special_list.setMaximumHeight(110)
+        self.special_list.currentRowChanged.connect(self._show_special)
+        buttons = QVBoxLayout()
+        for text, slot in (
+            ("追加…", self._add_special),
+            ("名前を変更…", self._rename_special),
+            ("削除", self._delete_special),
+            ("上へ", lambda: self._move_special(-1)),
+            ("下へ", lambda: self._move_special(1)),
+        ):
+            button = QPushButton(text, box)
+            button.setAutoDefault(False)
+            button.clicked.connect(slot)
+            buttons.addWidget(button)
+        buttons.addStretch(1)
+        list_row = QHBoxLayout()
+        list_row.addWidget(self.special_list, 1)
+        list_row.addLayout(buttons)
+
+        self.special_label = QLabel(box)
+        self.special_table = QTableWidget(0, 2, box)
+        self.special_table.setHorizontalHeaderLabels(["値", "色（ダブルクリックで変更）"])
+        self.special_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.special_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.special_table.verticalHeader().hide()
+        self.special_table.setMaximumHeight(150)
+        self.special_table.cellDoubleClicked.connect(self._on_special_cell)
+        value_buttons = QVBoxLayout()
+        self.add_value_button = QPushButton("値を追加", box)
+        self.add_value_button.clicked.connect(self._add_special_value)
+        self.delete_value_button = QPushButton("値を削除", box)
+        self.delete_value_button.clicked.connect(self._delete_special_value)
+        for button in (self.add_value_button, self.delete_value_button):
+            button.setAutoDefault(False)
+            value_buttons.addWidget(button)
+        value_buttons.addStretch(1)
+        table_row = QHBoxLayout()
+        table_row.addWidget(self.special_table, 1)
+        table_row.addLayout(value_buttons)
+
+        layout = QVBoxLayout(box)
+        layout.setContentsMargins(0, 8, 0, 0)
+        layout.addWidget(note)
+        layout.addLayout(list_row)
+        layout.addWidget(self.special_label)
+        layout.addLayout(table_row)
+        self._refresh_special_list(0 if self._specials else -1)
+        return box
+
+    def _refresh_special_list(self, select: int) -> None:
+        self.special_list.blockSignals(True)
+        self.special_list.clear()
+        for column, _pairs in self._specials:
+            self.special_list.addItem(show_column_name(column))
+        self.special_list.blockSignals(False)
+        self._special_shown = -1
+        self.special_list.setCurrentRow(select)
+        self._show_special(select)
+
+    def _store_special_table(self) -> None:
+        """表の中身を、表示している特殊な列に書き戻す。"""
+        index = self._special_shown
+        if not 0 <= index < len(self._specials):
+            return
+        pairs = []
+        for row in range(self.special_table.rowCount()):
+            value = self.special_table.item(row, 0)
+            color = self.special_table.item(row, 1)
+            pairs.append([value.text() if value else "", color.text() if color else DEFAULT_PATTERN_COLOR])
+        self._specials[index][1] = pairs
+
+    def _show_special(self, index: int) -> None:
+        if index != self._special_shown:
+            self._store_special_table()
+        self._special_shown = index
+        has = 0 <= index < len(self._specials)
+        self.special_table.setRowCount(0)
+        self.special_table.setEnabled(has)
+        self.add_value_button.setEnabled(has)
+        self.delete_value_button.setEnabled(has)
+        if not has:
+            self.special_label.setText("特殊な列を追加すると、ここで値と色を決められます。")
+            return
+        column, pairs = self._specials[index]
+        self.special_label.setText(f"「{show_column_name(column)}」の値と色")
+        for value, color in pairs:
+            self._append_special_value(value, color)
+
+    def _append_special_value(self, value: str, color: str) -> None:
+        row = self.special_table.rowCount()
+        self.special_table.insertRow(row)
+        self.special_table.setItem(row, 0, QTableWidgetItem(value))
+        color_item = QTableWidgetItem(color)
+        color_item.setFlags(color_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+        self._paint_color_item(color_item, color)
+        self.special_table.setItem(row, 1, color_item)
+
+    @staticmethod
+    def _paint_color_item(item: QTableWidgetItem, color: str) -> None:
+        item.setText(color)
+        item.setBackground(QColor(color))
+        item.setForeground(QColor("#000000" if QColor(color).lightness() > 128 else "#ffffff"))
+
+    def _on_special_cell(self, row: int, column: int) -> None:
+        if column != 1:
+            return
+        item = self.special_table.item(row, 1)
+        color = QColorDialog.getColor(QColor(item.text()), self, "値の色")
+        if color.isValid():
+            self._paint_color_item(item, color.name())
+
+    def _add_special_value(self) -> None:
+        self._append_special_value("", self._pattern_color)
+        row = self.special_table.rowCount() - 1
+        self.special_table.setCurrentCell(row, 0)
+        self.special_table.editItem(self.special_table.item(row, 0))
+
+    def _delete_special_value(self) -> None:
+        row = self.special_table.currentRow()
+        if row >= 0:
+            self.special_table.removeRow(row)
+
+    def _ask_special_name(self, title: str, current: str = "") -> str | None:
+        name, ok = QInputDialog.getText(self, title, "特殊な列の列名（完全一致）:", text=current)
+        if not ok or not name.strip():
+            return None
+        if name != current and any(column == name for column, _pairs in self._specials):
+            QMessageBox.information(self, title, f"「{show_column_name(name)}」はもう一覧にあります。")
+            return None
+        return name
+
+    def _add_special(self) -> None:
+        self._store_special_table()
+        name = self._ask_special_name("特殊な列を追加")
+        if name is None:
+            return
+        self._specials.append([name, []])
+        self._refresh_special_list(len(self._specials) - 1)
+
+    def _rename_special(self) -> None:
+        index = self.special_list.currentRow()
+        if not 0 <= index < len(self._specials):
+            return
+        self._store_special_table()
+        name = self._ask_special_name("名前を変更", self._specials[index][0])
+        if name is None:
+            return
+        self._specials[index][0] = name
+        self._refresh_special_list(index)
+
+    def _delete_special(self) -> None:
+        index = self.special_list.currentRow()
+        if not 0 <= index < len(self._specials):
+            return
+        del self._specials[index]
+        self._special_shown = -1  # 消した列の表は書き戻さない
+        self._refresh_special_list(min(index, len(self._specials) - 1))
+
+    def _move_special(self, step: int) -> None:
+        index = self.special_list.currentRow()
+        target = index + step
+        if not (0 <= index < len(self._specials) and 0 <= target < len(self._specials)):
+            return
+        self._store_special_table()
+        self._specials[index], self._specials[target] = self._specials[target], self._specials[index]
+        self._special_shown = -1
+        self._refresh_special_list(target)
+
+    def special_columns(self) -> tuple[SpecialColumn, ...]:
+        """特殊な列。値が空・同じ値の 2 つ目は捨てる。"""
+        self._store_special_table()
+        result = []
+        for column, pairs in self._specials:
+            seen: set[str] = set()
+            colors = []
+            for value, color in pairs:
+                key = value_key(value)
+                if key and key not in seen:
+                    seen.add(key)
+                    colors.append((value, color))
+            result.append(SpecialColumn(column, tuple(colors)))
+        return tuple(result)
 
     def _show_pattern_color(self) -> None:
         color = self._pattern_color
@@ -393,6 +600,7 @@ class SettingsDialog(QDialog):
             column_cell=self.column_cell_edit.text().strip().upper(),
             time_column=self._key_name(self.time_column_combo),
             color=self._pattern_color,
+            special=self.special_columns(),
         )
 
     # ---- 補助 CSV ----

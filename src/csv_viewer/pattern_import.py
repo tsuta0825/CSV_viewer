@@ -3,12 +3,16 @@
 シートの決まった場所から時刻（標準 B12 から下）と列名（標準 D8 から右）を読み、
 時刻の行の範囲に値が 1 つ以上ある列の列名と、すべての時刻を取り出す。
 時刻は時・分・秒だけで比べる（日付は無視し、メインの CSV の秒より細かいところは切り捨てる）。
+
+特殊な列（設定で列名を決める）は優先列に入れず、その値で時刻の行の色を変える。
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import math
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -26,6 +30,20 @@ _TIME_PATTERN = re.compile(r"(?<!\d)(\d{1,2}):(\d{2})(?::(\d{2}))?")
 
 
 @dataclass(frozen=True)
+class SpecialColumn:
+    """値で行の色を変える列。colors は (値, 色) の並び（値は value_key でそろえて比べる）。"""
+
+    column: str
+    colors: tuple[tuple[str, str], ...] = ()
+
+    def color_of(self, key: str) -> str | None:
+        for value, color in self.colors:
+            if value_key(value) == key:
+                return color
+        return None
+
+
+@dataclass(frozen=True)
 class PatternSettings:
     """試験パターンをどこから読むか、どの列の時刻と比べるか、何色で塗るか。"""
 
@@ -34,18 +52,55 @@ class PatternSettings:
     column_cell: str = DEFAULT_COLUMN_CELL  # 列名の先頭のセル（ここから右へ）
     time_column: str = ""  # メインの CSV の時刻の列名。空欄なら補助 CSV のキー列と同じ列
     color: str = DEFAULT_PATTERN_COLOR
+    # 特殊な列（上ほど優先）。優先列に入れず、値で時刻の行の色を変える。
+    special: tuple[SpecialColumn, ...] = ()
 
 
 @dataclass
 class ImportedPattern:
     path: Path
-    columns: list[str]  # 値が 1 つ以上ある列の列名（シートの左からの順）
+    columns: list[str]  # 値が 1 つ以上ある列の列名（特殊な列を除く。シートの左からの順）
     times: list[int]  # 時刻（0 時からの秒）。シートの上からの順
     warnings: list[str] = field(default_factory=list)
+    # 列名 → 時刻（秒）→ 値（value_key でそろえたもの）。値のあるセルだけ。同じ時刻が 2 回あれば上の行。
+    values: dict[str, dict[int, str]] = field(default_factory=dict)
 
     @property
     def time_set(self) -> frozenset[int]:
         return frozenset(self.times)
+
+    def time_colors(self, settings: PatternSettings) -> dict[int, str]:
+        """時刻ごとの色。特殊な列（上ほど優先）の値が一覧にあればその色、なければ標準の色。"""
+        colors = dict.fromkeys(self.times, settings.color)
+        for time in self.times:
+            for special in settings.special:
+                key = self.values.get(special.column, {}).get(time)
+                color = special.color_of(key) if key is not None else None
+                if color is not None:
+                    colors[time] = color
+                    break
+        return colors
+
+    def special_summary(self, settings: PatternSettings) -> list[str]:
+        """特殊な列ごとの値の件数（例: 「特殊な列 mode: ON 5 個・OFF 3 個・一覧にない値 1 個」）。"""
+        lines = []
+        for special in settings.special:
+            found = self.values.get(special.column)
+            if found is None:
+                lines.append(f"特殊な列 {special.column}: 試験パターンにありません")
+                continue
+            counts = Counter(found.values())
+            parts = []
+            unknown = 0
+            for key, count in counts.items():
+                if special.color_of(key) is None:
+                    unknown += count
+                else:
+                    parts.append(f"{key} {count} 個")
+            if unknown:
+                parts.append(f"一覧にない値 {unknown} 個")
+            lines.append(f"特殊な列 {special.column}: " + ("・".join(parts) if parts else "値なし"))
+        return lines
 
 
 class PatternError(Exception):
@@ -114,6 +169,25 @@ def seconds_of_cell(value) -> int | None:
     return None
 
 
+def value_key(value) -> str:
+    """特殊な列の値をそろえる。前後の空白を無視し、数値なら 1 と 1.0 を同じにする。"""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "TRUE" if value else "FALSE"
+    if isinstance(value, (int, float)):
+        number = float(value)
+    else:
+        text = str(value).strip()
+        try:
+            number = float(text)
+        except ValueError:
+            return text
+        if "_" in text or not math.isfinite(number):
+            return text
+    return str(int(number)) if number.is_integer() else repr(number)
+
+
 def time_text(seconds: int) -> str:
     hours, rest = divmod(seconds, 3600)
     return f"{hours}:{rest // 60:02d}:{rest % 60:02d}"
@@ -157,12 +231,14 @@ def load_pattern(path: Path, settings: PatternSettings) -> ImportedPattern:
             sheet = book[settings.sheet]
         else:
             sheet = book.worksheets[0]
-        return _read_sheet(path, sheet, time_at, column_at)
+        return _read_sheet(path, sheet, time_at, column_at, {s.column for s in settings.special})
     finally:
         book.close()
 
 
-def _read_sheet(path: Path, sheet, time_at: tuple[int, int], column_at: tuple[int, int]) -> ImportedPattern:
+def _read_sheet(
+    path: Path, sheet, time_at: tuple[int, int], column_at: tuple[int, int], special: set[str]
+) -> ImportedPattern:
     time_row, time_column = time_at
     name_row, name_column = column_at
     warnings: list[str] = []
@@ -196,28 +272,35 @@ def _read_sheet(path: Path, sheet, time_at: tuple[int, int], column_at: tuple[in
     if not time_rows:
         raise PatternError(f"{path.name} の {cell_name(time_row, time_column)} から下に時刻がありません。")
 
-    # 時刻の行の範囲に値が 1 つ以上ある列だけ取り出す。
-    used = [False] * len(names)
-    for row in sheet.iter_rows(
-        min_row=time_rows[0],
-        max_row=time_rows[-1],
-        min_col=name_column,
-        max_col=name_column + len(names) - 1,
-        values_only=True,
+    # 時刻の行の範囲に値が 1 つ以上ある列だけ取り出す（特殊な列は優先列に入れない）。
+    # 値は時刻ごとに覚える（特殊な列の色に使う）。
+    time_of_row = dict(zip(time_rows, times))
+    values: dict[str, dict[int, str]] = {}
+    for offset, row in enumerate(
+        sheet.iter_rows(
+            min_row=time_rows[0],
+            max_row=time_rows[-1],
+            min_col=name_column,
+            max_col=name_column + len(names) - 1,
+            values_only=True,
+        )
     ):
-        for i, value in enumerate(row[: len(names)]):
-            if not used[i] and not _blank(value):
-                used[i] = True
-    columns = [name for name, has_value in zip(names, used) if has_value]
-    return ImportedPattern(path, columns, times, warnings)
+        time = time_of_row.get(time_rows[0] + offset)
+        if time is None:  # 時刻として読めなかった行
+            continue
+        for name, value in zip(names, row):
+            if not _blank(value):
+                values.setdefault(name, {}).setdefault(time, value_key(value))
+    columns = [name for name in names if name in values and name not in special]
+    return ImportedPattern(path, columns, times, warnings, values)
 
 
-def pattern_rows(data: TableData, time_column: int | None, times: frozenset[int]) -> frozenset[int]:
-    """時刻の列の値（の時・分・秒）が times のどれかに当てはまる行（元の行番号）。"""
+def pattern_rows(data: TableData, time_column: int | None, times) -> dict[int, int]:
+    """時刻の列の値（の時・分・秒）が times のどれかに当てはまる行（元の行番号）→ その時刻（秒）。"""
     if time_column is None or not times or time_column >= data.column_count:
-        return frozenset()
-    return frozenset(
-        i
+        return {}
+    return {
+        i: seconds
         for i, row in enumerate(data.rows)
         if (seconds := seconds_of_text(row[time_column])) is not None and seconds in times
-    )
+    }

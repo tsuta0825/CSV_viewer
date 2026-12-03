@@ -34,7 +34,13 @@ from .column_names import (
 )
 from .column_sets import ColumnSet, sets_from_json
 from .loader import DEFAULT_FILE_PATTERN, check_file_pattern
-from .pattern_import import DEFAULT_PATTERN_COLOR, PatternSettings, check_cell
+from .pattern_import import (
+    DEFAULT_PATTERN_COLOR,
+    PatternSettings,
+    SpecialColumn,
+    check_cell,
+    value_key,
+)
 
 ORGANIZATION = "csv_viewer"
 APPLICATION = "csv_viewer"
@@ -124,7 +130,36 @@ def clean_pattern_settings(raw: dict) -> PatternSettings:
         column_cell=column_cell if column_cell and check_cell(column_cell) is None else default.column_cell,
         time_column=_text(raw.get("time_column")),
         color=color.lower() if _is_color(color) else DEFAULT_PATTERN_COLOR,
+        special=_clean_special(raw.get("special")),
     )
+
+
+def _clean_special(raw) -> tuple[SpecialColumn, ...]:
+    """特殊な列の一覧。列名が空・色がおかしいものは捨てる。同じ値が 2 回あれば上のもの。"""
+    specials = []
+    for entry in raw if isinstance(raw, (list, tuple)) else []:
+        if isinstance(entry, SpecialColumn):
+            column, pairs = entry.column, list(entry.colors)
+        elif isinstance(entry, dict):
+            column = _text(entry.get("column"))
+            colors = entry.get("colors")
+            pairs = list(colors.items()) if isinstance(colors, dict) else []
+        else:
+            continue
+        if not column.strip() or any(s.column == column for s in specials):
+            continue
+        seen: set[str] = set()
+        cleaned = []
+        for value, color in pairs:
+            value = str(value)
+            color = color.strip() if isinstance(color, str) else ""
+            key = value_key(value)
+            if not key or key in seen or not _is_color(color):
+                continue
+            seen.add(key)
+            cleaned.append((value, color.lower()))
+        specials.append(SpecialColumn(column, tuple(cleaned)))
+    return tuple(specials)
 
 
 def _text(value, default: str = "") -> str:
@@ -410,7 +445,29 @@ def values_to_toml(values: dict) -> str:
             "時・分・秒だけで比べる（日付は無視し、秒より細かいところは切り捨てる）。",
         ],
     )
-    item("color", toml_string(pattern.color), ["試験パターンの時刻の行を塗る色（#rrggbb）。"])
+    item(
+        "color",
+        toml_string(pattern.color),
+        ["試験パターンの時刻の行を塗る標準の色（#rrggbb）。特殊な列に値がないか、一覧にない値の時刻に使う。"],
+    )
+    out.extend(
+        _comments(
+            [
+                "特殊な列（優先列に入れず、値ごとに時刻の行の色を変える）。1 列ごとに [[test_pattern.special]] を書く。",
+                "上ほど優先（同じ時刻に複数の特殊な列の値があれば、一覧にある値を持つ上の列の色）。",
+                "値は前後の空白を無視して比べ、数値なら 1 と 1.0 は同じ。例:",
+                "  [[test_pattern.special]]",
+                '  column = "mode"',
+                '  colors = { "ON" = "#ffb3b3", "OFF" = "#d9d9d9" }',
+            ]
+        )
+    )
+    for special in pattern.special:
+        out.append("[[test_pattern.special]]")
+        item("column", toml_string(special.column))
+        pairs = ", ".join(f"{toml_string(value)} = {toml_string(color)}" for value, color in special.colors)
+        item("colors", "{ " + pairs + " }" if pairs else "{}")
+        out.append("")
 
     section("c_source", ["列の日本語名を取り出す C のソース（「設定」→「設定…」→「日本語名」でも変えられる）"])
     item("file", toml_string(values["c_source_file"]), ["C のソースファイルの場所。"])

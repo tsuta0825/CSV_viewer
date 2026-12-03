@@ -147,9 +147,8 @@ class CsvTableModel(QAbstractTableModel):
         self.names = names or ColumnNames()
         # 全ファイルをつなげた表のとき、ファイルごとの先頭の行と、そのファイルにある列（全部なら None）。
         self._part_starts: list[int] = []
-        # 試験パターンの時刻の行（元の行番号）とその色。手でつけた色より弱く、ルールの色より強い。
-        self.pattern_rows: frozenset[int] = frozenset()
-        self.pattern_color: str | None = None
+        # 試験パターンの時刻の行（元の行番号 → 色）。手でつけた色より弱く、ルールの色より強い。
+        self.pattern_rows: dict[int, str] = {}
         self._part_present: list[frozenset[int] | None] = []
 
     def set_file_parts(self, starts: list[int], present: list[frozenset[int] | None]) -> None:
@@ -202,14 +201,14 @@ class CsvTableModel(QAbstractTableModel):
         manual = self.manual_colors.get(source)
         if manual:
             return manual
-        if source in self.pattern_rows:
-            return self.pattern_color
+        pattern = self.pattern_rows.get(source)
+        if pattern:
+            return pattern
         return self._rule_colors[source]
 
-    def set_pattern(self, rows: frozenset[int], color: str | None) -> None:
-        """試験パターンの時刻の行を塗る（rows が空なら外す）。"""
-        self.pattern_rows = rows
-        self.pattern_color = color if rows else None
+    def set_pattern(self, rows: dict[int, str]) -> None:
+        """試験パターンの時刻の行を塗る（元の行番号 → 色。空なら外す）。"""
+        self.pattern_rows = dict(rows)
         self.refresh_colors()
 
     def _brush_pair(self, color: str) -> tuple[QBrush, QBrush]:
