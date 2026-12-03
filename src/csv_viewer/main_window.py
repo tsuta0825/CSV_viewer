@@ -130,7 +130,8 @@ EDIT_EXCLUDE_ITEM = "edit"  # ツールバーの「除外:」の、編集の画�
 class CombineWorker(QThread):
     """全ファイルを裏で読んでつなげる。終わったら table（中止なら None）か error を見る。"""
 
-    progressed = Signal(int)  # 読み終えたファイルの数
+    progressed = Signal(int)  # 読み終えたファイルの数（変化の計算中は、計算し終えた列の数）
+    computing = Signal(int)  # 読み終えて、変化の計算を始めた（列の数）
 
     def __init__(self, items, max_cells: int, limit_mb: int, parent=None):
         super().__init__(parent)
@@ -148,6 +149,12 @@ class CombineWorker(QThread):
                 progress=lambda done, _total: self.progressed.emit(done),
                 cancelled=self.isInterruptionRequested,
             )
+            # 変化フィルタ・強調をオンにしたときに待たないよう、ここで変化も計算しておく。
+            if self.table is not None:
+                data = self.table.data
+                self.computing.emit(data.column_count)
+                if not data.precompute_changes(self.progressed.emit, self.isInterruptionRequested):
+                    self.table = None
         except TooLarge as error:
             megabytes = error.args[0] * BYTES_PER_CELL // 1_000_000
             self.error = (
@@ -1351,11 +1358,19 @@ class MainWindow(QMainWindow):
         progress.setValue(0)
         progress.canceled.connect(worker.requestInterruption)
         worker.progressed.connect(progress.setValue)
+        worker.computing.connect(self._on_combine_computing)
         # 受け手を self（メインのスレッド）のメソッドにして、終わりの知らせをメインのスレッドで受ける。
         worker.finished.connect(self._on_combine_finished)
         self._combine_worker = worker
         self._combine_progress = progress
         worker.start()
+
+    def _on_combine_computing(self, columns: int) -> None:
+        progress = self._combine_progress
+        if progress is not None and self.sender() is self._combine_worker:
+            progress.setLabelText("上の行からの変化を計算しています…")
+            progress.setRange(0, max(1, columns))
+            progress.setValue(0)
 
     def _close_progress(self) -> None:
         if self._combine_progress is not None:

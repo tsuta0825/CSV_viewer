@@ -314,7 +314,7 @@ class CsvTableModel(QAbstractTableModel):
         if column not in self._change_columns:
             return False
         row = self._row_order[view_row]
-        return row >= 0 and row in self.table.column_change(column)
+        return row >= 0 and self.table.column_change(column)[row] == 1
 
     # ---- 状態の変更 ----
 

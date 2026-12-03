@@ -7,7 +7,7 @@ import re
 from collections.abc import Iterable
 from contextlib import contextmanager
 from itertools import compress, repeat
-from operator import ne
+from operator import itemgetter, ne
 
 FIXED_COLUMN_COUNT = 3
 
@@ -121,8 +121,10 @@ class TableData:
         # 列名はそのまま。空欄の列や、ヘッダーより列が多い行の分は「列N」と呼ぶ。
         self.columns = clean_header(header, column_count)
         self._numeric: dict[int, bool] = {}
-        self._changes: dict[int, frozenset[int]] = {}  # 列番号 → 上の行から変わった行（計算した列だけ）
-        self._all_changes: list[frozenset[int]] | None = None
+        # 列番号 → 上の行から変わったかの印（計算した列だけ）。行ごとに 1 バイトで、1 なら変わった。
+        # 行番号の集まりで持つと、値がよく変わる列ではセル 1 つに数十バイト使うので、印で持つ。
+        self._changes: dict[int, bytes] = {}
+        self._all_changes: list[bytes] | None = None
 
     @property
     def row_count(self) -> int:
@@ -135,30 +137,20 @@ class TableData:
         """空欄以外の値がすべて数値として読める列なら True（空欄だけの列は False）。"""
         cached = self._numeric.get(column)
         if cached is None:
-            seen_value = False
-            cached = True
-            for row in self.rows:
-                cell = row[column]
-                if is_blank(cell):
-                    continue
-                seen_value = True
-                if to_number(cell) is None:
-                    cached = False
-                    break
-            cached = cached and seen_value
+            cached = _all_numbers(set(map(itemgetter(column), self.rows)))
             self._numeric[column] = cached
         return cached
 
     # ---- 変化フィルタ ----
 
-    def column_change(self, column: int) -> frozenset[int]:
-        """列 column の、すぐ上の行から値が変わった行（元の行番号）。先頭の行は含まない。
+    def column_change(self, column: int) -> bytes:
+        """列 column の、行ごとの「すぐ上の行から値が変わったか」の印（元の行番号の位置が 1 なら変わった）。
 
-        比べる列だけを計算するよう、列ごとに計算して覚える。
+        先頭の行は 0。比べる列だけを計算するよう、列ごとに計算して覚える。
         """
         found = self._changes.get(column)
         if found is None:
-            found = _changed_indexes([row[column] for row in self.rows])
+            found = _changed_flags(list(map(itemgetter(column), self.rows)))
             self._changes[column] = found
         return found
 
@@ -170,19 +162,39 @@ class TableData:
         with _gc_paused():
             for column, values in enumerate(zip(*self.rows)):
                 if column in missing:
-                    self._changes[column] = _changed_indexes(values)
+                    self._changes[column] = _changed_flags(values)
 
-    def column_changes(self) -> list[frozenset[int]]:
+    def precompute_changes(self, progress=None, cancelled=None) -> bool:
+        """比べることのある列（固定列以外）の変化を先に計算しておく。中止されたら False。
+
+        全部つなげた表を裏で読むときに使い、変化フィルタをオンにしたときに待たないようにする。
+        progress(計算し終えた列の数) と cancelled() は列ごとに呼ぶ。
+        """
+        if len(self.rows) < 2:
+            return True
+        with _gc_paused():
+            for column, values in enumerate(zip(*self.rows)):
+                if column >= self.column_count:
+                    break
+                if cancelled is not None and cancelled():
+                    return False
+                if column >= FIXED_COLUMN_COUNT and column not in self._changes:
+                    self._changes[column] = _changed_flags(values)
+                if progress is not None:
+                    progress(column + 1)
+        return True
+
+    def column_changes(self) -> list[bytes]:
         """全部の列の column_change（変化率の自動検出で使う）。"""
         if self._all_changes is None:
-            changes: list[frozenset[int]] = [frozenset()] * self.column_count
+            changes: list[bytes] = [bytes(len(self.rows))] * self.column_count
             if len(self.rows) > 1:
                 with _gc_paused():
                     for column, values in enumerate(zip(*self.rows)):  # まとめて列にする方が速い
                         if column >= self.column_count:
                             break
                         if column not in self._changes:
-                            self._changes[column] = _changed_indexes(values)
+                            self._changes[column] = _changed_flags(values)
                         changes[column] = self._changes[column]
             self._all_changes = changes
         return self._all_changes
@@ -191,7 +203,7 @@ class TableData:
         """2 行目以降のうち、上の行から値が変わった行の割合（0〜1）。"""
         if len(self.rows) < 2:
             return 0.0
-        return len(self.column_change(column)) / (len(self.rows) - 1)
+        return self.column_change(column).count(1) / (len(self.rows) - 1)
 
     def compared_columns(self, excluded: Iterable[str]) -> list[int]:
         """変化を比べる列（元の列番号）。固定列と、除外リストの列名の列は比べない。"""
@@ -204,13 +216,16 @@ class TableData:
 
     def changed_rows(self, columns: Iterable[int]) -> list[bool]:
         """columns のどれかが上の行から変わった行なら True。先頭の行はいつも True。"""
-        mask = [False] * len(self.rows)
-        if mask:
-            mask[0] = True
+        count = len(self.rows)
+        if not count:
+            return []
         columns = list(columns)
         self._compute_changes(columns)
-        for row in set().union(*(self.column_change(column) for column in columns)):
-            mask[row] = True
+        combined = 0  # 印を大きな整数にして OR する（C の速さ）
+        for column in columns:
+            combined |= int.from_bytes(self.column_change(column), "little")
+        mask = list(map(bool, combined.to_bytes(count, "little")))
+        mask[0] = True
         return mask
 
     def row_order(self, change_columns: list[int] | None = None) -> list[int]:
@@ -221,7 +236,17 @@ class TableData:
         """
         if change_columns is None:
             return list(range(len(self.rows)))
-        return [i for i, hit in enumerate(self.changed_rows(change_columns)) if hit]
+        return list(compress(range(len(self.rows)), self.changed_rows(change_columns)))
+
+
+def _all_numbers(values: set[str]) -> bool:
+    """空欄以外の値がすべて to_number で読めるか（空欄しかなければ False）。値の種類ごとに 1 回だけ見る。"""
+    values = {value for value in values if value.strip()}
+    if not values:
+        return False
+    if _plain_numbers(list(values)) is not None:
+        return True  # float() で全部読めた（C の速さ）
+    return all(to_number(value) is not None for value in values)
 
 
 def _plain_numbers(texts) -> list[float] | None:
@@ -242,35 +267,89 @@ def _plain_numbers(texts) -> list[float] | None:
 _NUMBER_PATTERN = re.compile(r"\s*[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?\s*")
 
 
-def _changed_indexes(values) -> frozenset[int]:
-    """すぐ上と same_value でない値の位置（先頭は含まない）。
+# 上の行と文字列が違う行がこの割合より多い列は、候補を絞らずに列全体を数値にして比べる方が速い。
+_FEW_CANDIDATES = 0.05
+_SAMPLE_ROWS = 2000  # 先にこの行数だけ見て、変化が多い列はすぐ列全体のやり方にする
+
+
+def changed_positions(flags: bytes) -> frozenset[int]:
+    """変化の印から、変わった行の番号の集まりにする。"""
+    return frozenset(compress(range(len(flags)), flags))
+
+
+def _flags_at(count: int, positions) -> bytes:
+    flags = bytearray(count)
+    for position in positions:
+        flags[position] = 1
+    return bytes(flags)
+
+
+def _changed_flags(values) -> bytes:
+    """行ごとに、すぐ上と same_value でなければ 1 の印（先頭は 0）。
 
     行数×列数ぶん回るので、1 セルずつの Python の処理を避け、map で C の速さで回す。
-    1. 列の全部が数値なら、数値にして比べる。
-    2. そうでなければ、値の種類ごとに数値にし（数値でなければ文字列のまま）、それで比べる。
+    まず文字列で比べる（同じ文字列なら同じ値）。文字列が違う行が少なければ、その行と上の行だけを
+    数値に直して比べる。多ければ列全体を数値に直して比べる。
     """
     count = len(values)
     if count < 2:
-        return frozenset()
-    keys = _plain_numbers(values)
+        return bytes(count)
+    if not isinstance(values, (list, tuple)):
+        values = list(values)
+    limit = count * _FEW_CANDIDATES
+    if count > _SAMPLE_ROWS * 2:
+        sample = sum(map(ne, values[1:_SAMPLE_ROWS + 1], values[:_SAMPLE_ROWS]))
+        if sample > _SAMPLE_ROWS * _FEW_CANDIDATES:
+            return _changed_flags_all(values)
+    candidates = list(compress(range(1, count), map(ne, values[1:], values[:-1])))
+    if not candidates:
+        return bytes(count)
+    if len(candidates) > limit:
+        return _changed_flags_all(values)
+    before = list(map(values.__getitem__, map((-1).__add__, candidates)))
+    after = list(map(values.__getitem__, candidates))
+    keys_of = _keys_of(set(before).union(after))
+    if keys_of is None:
+        return _changed_flags_slow(values)
+    get = keys_of.__getitem__
+    return _flags_at(count, compress(candidates, map(ne, map(get, after), map(get, before))))
+
+
+def _changed_flags_all(values) -> bytes:
+    """列全体を比べるための値に直して比べる。"""
+    keys = _plain_numbers(values)  # 1. 列の全部が数値なら、数値にして比べる。
     if keys is None:
-        unique = list(set(values))
-        if not "".join(compress(unique, map(str.isdigit, unique))).isascii():
-            # 全角数字どうしは same_value の近道で数値として比べないので、1 行ずつ比べる。
-            return _changed_indexes_slow(values)
-        cleaned = list(map(str.replace, unique, repeat(","), repeat("")))
-        is_number = list(map(_NUMBER_PATTERN.fullmatch, cleaned))
-        keys_of = dict(zip(unique, unique))  # 数値でなければ文字列のまま比べる
-        keys_of.update(zip(compress(unique, is_number), map(float, compress(cleaned, is_number))))
+        # 2. そうでなければ、値の種類ごとに数値にし（数値でなければ文字列のまま）、それで比べる。
+        keys_of = _keys_of(set(values))
+        if keys_of is None:
+            return _changed_flags_slow(values)
         keys = list(map(keys_of.__getitem__, values))
-    return frozenset(compress(range(1, count), map(ne, keys[1:], keys[:-1])))
+    return b"\0" + bytes(map(ne, keys[1:], keys[:-1]))
 
 
-def _changed_indexes_slow(values) -> frozenset[int]:
-    return frozenset(
-        i
-        for i in range(1, len(values))
-        if values[i] != values[i - 1] and not same_value(values[i], values[i - 1])
+def _keys_of(values: set[str]) -> dict | None:
+    """値 → 比べるための値（数値なら float、そうでなければ文字列のまま）。
+
+    全角数字どうしは same_value の近道で数値として比べないので、全角数字があれば None（1 行ずつ比べる）。
+    """
+    unique = list(values)
+    if not "".join(compress(unique, map(str.isdigit, unique))).isascii():
+        return None
+    cleaned = list(map(str.replace, unique, repeat(","), repeat("")))
+    is_number = list(map(_NUMBER_PATTERN.fullmatch, cleaned))
+    keys_of = dict(zip(unique, unique))
+    keys_of.update(zip(compress(unique, is_number), map(float, compress(cleaned, is_number))))
+    return keys_of
+
+
+def _changed_flags_slow(values) -> bytes:
+    return _flags_at(
+        len(values),
+        (
+            i
+            for i in range(1, len(values))
+            if values[i] != values[i - 1] and not same_value(values[i], values[i - 1])
+        ),
     )
 
 

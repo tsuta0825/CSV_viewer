@@ -1,4 +1,10 @@
-from csv_viewer.table_data import TableData, compute_column_order, to_number, to_tsv
+from csv_viewer.table_data import (
+    TableData,
+    changed_positions,
+    compute_column_order,
+    to_number,
+    to_tsv,
+)
 
 RAW = [
     ["id", "name", "score"],
@@ -73,7 +79,7 @@ def test_fast_change_detection_matches_same_value():
     for a in pool:
         for b in pool:
             data = TableData([["h"], [b], [a]], 1)
-            assert (1 in data.column_change(0)) == (a != b and not same_value(a, b)), (a, b)
+            assert (data.column_change(0)[1] == 1) == (a != b and not same_value(a, b)), (a, b)
     random.seed(1)
     numbers = ["1", "1.0", "1000", "1e3", "0", "-0", ".5", "0.50", "3.25", "1,000", ""]
     for values in (pool, numbers, numbers[:-2]):
@@ -86,4 +92,50 @@ def test_fast_change_detection_matches_same_value():
                 if rows[i][column] != rows[i - 1][column]
                 and not same_value(rows[i][column], rows[i - 1][column])
             }
-            assert data.column_changes()[column] == expected
+            assert changed_positions(data.column_changes()[column]) == expected
+
+
+def _expected_changes(values):
+    from csv_viewer.table_data import same_value
+
+    return {i for i in range(1, len(values)) if values[i] != values[i - 1] and not same_value(values[i], values[i - 1])}
+
+
+def test_change_detection_with_few_changes_matches_same_value():
+    """変化の少ない列（文字列が違う行だけを数値で確かめるやり方）でも same_value と同じ。"""
+    import random
+
+    from csv_viewer.table_data import _changed_flags, changed_positions
+
+    random.seed(2)
+    pool = ["1", "1.0", "1,000", "1000", "", " ", "abc", "01", "1e3", "-0", "0", "nan", "2", " 2 "]
+    for rate in (0.0, 0.01, 0.04, 0.2):
+        for extra in ([], ["１", "１.０"]):  # 全角数字があるときは 1 行ずつ比べる
+            values, current = [], "1"
+            for _ in range(10_000):
+                if random.random() < rate:
+                    current = random.choice(pool + extra)
+                values.append(current)
+            assert changed_positions(_changed_flags(values)) == _expected_changes(values), (rate, extra)
+            assert changed_positions(_changed_flags(tuple(values))) == _expected_changes(values)
+
+
+def test_precompute_changes_fills_cache_and_can_be_cancelled():
+    rows = [[str(i), "d", "n", str(i // 3), "x" if i < 5 else "y"] for i in range(10)]
+    data = TableData([["id", "date", "name", "a", "b"]] + rows, 5)
+    seen = []
+    assert data.precompute_changes(seen.append)
+    assert seen == [1, 2, 3, 4, 5]
+    assert set(data._changes) == {3, 4}  # 固定列は比べない
+    assert changed_positions(data.column_change(3)) == {3, 6, 9}
+    assert changed_positions(data.column_change(4)) == {5}
+
+    other = TableData([["id", "date", "name", "a", "b"]] + rows, 5)
+    assert not other.precompute_changes(cancelled=lambda: True)
+    assert other._changes == {}
+
+
+def test_numeric_detection_by_unique_values():
+    rows = [["1,000", "1", "", "１２", "nan", "1_0", " 3 "], ["2.5", "x", " ", "3", "1", "2", "1e3"]]
+    data = TableData([list("abcdefg")] + rows, 7)
+    assert [data.is_numeric(i) for i in range(7)] == [True, False, False, True, False, False, True]

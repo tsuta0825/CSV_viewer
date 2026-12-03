@@ -13,7 +13,7 @@ from csv_viewer.change_filter_dialog import EXCLUDE_FORMAT, ChangeFilterDialog
 from csv_viewer.column_sets import ColumnSet, export_text, parse_import_text
 from csv_viewer.main_window import MainWindow
 from csv_viewer.settings import AppSettings
-from csv_viewer.table_data import TableData, same_value
+from csv_viewer.table_data import TableData, changed_positions, same_value
 from csv_viewer.table_model import CHANGED_ROLE
 
 # 先頭 3 列（no・time・label）は固定列。tick は毎行変わる。
@@ -45,7 +45,7 @@ def test_same_value_numbers_and_blank():
 
 def test_column_changes_and_rate():
     data = make()
-    changes = data.column_changes()
+    changes = [changed_positions(flags) for flags in data.column_changes()]
     assert changes[3] == frozenset({1, 2, 3, 4, 5})  # tick は毎行
     assert changes[4] == frozenset({4})  # 1,000 → 1000 → 1000.0 は変化なし
     assert changes[5] == frozenset({2})
