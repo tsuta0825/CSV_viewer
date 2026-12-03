@@ -5,6 +5,7 @@ description = "フォルダ内の OC_数字.csv を番号タブで表示する C
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "openpyxl>=3.1.5",
     "pyside6-essentials>=6.12.0",
 ]
 

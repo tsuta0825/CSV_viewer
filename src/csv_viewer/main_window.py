@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QRect, Qt, QTimer, QUrl
+from PySide6.QtCore import QPoint, QRect, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QAction,
     QColor,
@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QProgressDialog,
     QStackedWidget,
     QTabBar,
     QToolBar,
@@ -40,6 +41,7 @@ from .coloring import ColorRule
 from .column_sets import MAX_SHORTCUT_SETS, ColumnSet, find_by_name, matching_set
 from .column_names import ColumnNames
 from .column_sets_dialog import ColumnSetsDialog, describe_columns
+from .combined import CombinedTable, SplitColors, TooLarge, load_and_combine
 from .frozen_view import MIN_COLUMN_WIDTH, FrozenTableWidget
 from .highlight import tab_bar_style_sheet
 from .loader import (
@@ -49,6 +51,14 @@ from .loader import (
     describe_file_pattern,
     discover_files,
     load_csv,
+)
+from .pattern_import import (
+    PATTERN_SUFFIX,
+    ImportedPattern,
+    PatternError,
+    load_pattern,
+    pattern_rows,
+    seconds_of_text,
 )
 from .priority_dialog import PriorityDialog
 from .settings import MAX_FONT_SIZE, MIN_FONT_SIZE, AppSettings, WindowGeometry
@@ -89,10 +99,15 @@ class TabState:
     widths: dict[int, int] | None = None
     last_used: int = 0  # 最後に表示した順番（大きいほど最近）
     # 手でつけた行の色（元の行番号 → "#rrggbb"）。メモリにだけ持ち、再読み込みで消える。
+    # 全部つなげた表では、ファイルごとのタブの色を読み書きする SplitColors。
     manual_colors: dict[int, str] = field(default_factory=dict)
+    # 全部つなげた表のときだけ（result には文字コードなどのまとめと警告だけを入れる）。
+    combined: CombinedTable | None = None
 
     @property
     def cell_count(self) -> int:
+        if self.combined is not None:
+            return self.combined.cell_count
         if self.result is None:
             return 0
         return len(self.result.rows) * self.result.column_count
@@ -105,6 +120,42 @@ class TabState:
     def discard_data(self) -> None:
         self.discard_model()
         self.result = None
+        self.combined = None
+
+
+COMBINED_ENTRY_NAME = "全部のファイル"
+EDIT_EXCLUDE_ITEM = "edit"  # ツールバーの「除外:」の、編集の画面を開く項目の印
+
+
+class CombineWorker(QThread):
+    """全ファイルを裏で読んでつなげる。終わったら table（中止なら None）か error を見る。"""
+
+    progressed = Signal(int)  # 読み終えたファイルの数
+
+    def __init__(self, items, max_cells: int, limit_mb: int, parent=None):
+        super().__init__(parent)
+        self.items = items
+        self.max_cells = max_cells
+        self.limit_mb = limit_mb
+        self.table: CombinedTable | None = None
+        self.error = ""
+
+    def run(self) -> None:
+        try:
+            self.table = load_and_combine(
+                self.items,
+                self.max_cells,
+                progress=lambda done, _total: self.progressed.emit(done),
+                cancelled=self.isInterruptionRequested,
+            )
+        except TooLarge as error:
+            megabytes = error.args[0] * BYTES_PER_CELL // 1_000_000
+            self.error = (
+                f"全部つなげると {megabytes:,} MB 以上になり、メモリの上限（{self.limit_mb:,} MB）を"
+                "超えるため、つなげませんでした。\n上限は「設定…」の「その他」で上げられます。"
+            )
+        except Exception as error:  # noqa: BLE001 読み込みの思わぬ失敗でもアプリは止めない
+            self.error = f"全部つなげられませんでした: {error}"
 
 
 class MainWindow(QMainWindow):
@@ -122,6 +173,14 @@ class MainWindow(QMainWindow):
         self.change_highlight_on = False  # 「変化したセルを強調」。起動時はいつもオフ
         self.only_priority_on = False  # 「列セットの列だけ」。起動時はいつもオフ
         self.aux_on = False  # 「補助 CSV を差し込む」。起動時はいつもオフ
+        # 「全部つなげて表示」。オン／オフは設定に覚え、次回はフォルダを開いたときにつなげる。
+        self.combined_on = self.settings.combine_files
+        # つなげた表の状態（列名フィルタ・スクロール・列幅はオフにしても覚えておく）。
+        self._combined_state: TabState | None = None
+        self._combine_worker: CombineWorker | None = None
+        self._combine_progress: QProgressDialog | None = None
+        # 取り込んだ試験パターン（xlsm）。アプリを閉じたら消える。
+        self._pattern: ImportedPattern | None = None
         self._aux_table: AuxTable | None = None  # 今のフォルダの補助 CSV（読んだら覚える）
         self._aux_loaded = False  # 今のフォルダで補助 CSV を探したか
         # ファイルごとのメインのキーのいちばん大きい値（次のタブに差し込む範囲を決める）。
@@ -213,7 +272,7 @@ class MainWindow(QMainWindow):
         self.change_highlight_action.setCheckable(True)
         self.change_highlight_action.toggled.connect(self.set_change_highlight)
         self.change_settings_action = self._action(
-            "変化フィルタの設定…", self.edit_change_filter,
+            "除外リストの編集…", self.edit_change_filter,
             tip="変化を比べない列（除外リスト）を作って選ぶ",
         )
         view_menu.addAction(self.change_filter_action)
@@ -224,6 +283,14 @@ class MainWindow(QMainWindow):
         self.aux_action.setCheckable(True)
         self.aux_action.toggled.connect(self.set_aux_insert)
         view_menu.addAction(self.aux_action)
+        self.combined_action = QAction("全部つなげて表示", self)
+        self.combined_action.setShortcut(QKeySequence("Ctrl+Shift+A"))
+        tip = "全ファイルを番号の順に縦につなげて 1 つの表にする。タブは隠す (Ctrl+Shift+A)"
+        self.combined_action.setToolTip(tip)
+        self.combined_action.setStatusTip(tip)
+        self.combined_action.setCheckable(True)
+        self.combined_action.toggled.connect(self.set_combined)
+        view_menu.addAction(self.combined_action)
         view_menu.addSeparator()
         view_menu.addAction(self._action("番号へ移動", self._focus_jump, "Ctrl+G"))
         view_menu.addAction(self._action("次のタブ\tCtrl+Tab", lambda: self._step_tab(1)))
@@ -263,8 +330,16 @@ class MainWindow(QMainWindow):
         self.clear_colors_action = self._action(
             "このタブの手動の色をすべて外す", self.clear_manual_colors
         )
+        self.import_pattern_action = self._action(
+            "試験パターン取り込み…", self.choose_test_pattern,
+            tip="試験パターン（xlsm）の列を優先列にし、時刻の行に色をつける。xlsm のドラッグ＆ドロップでも取り込める",
+        )
+        self.clear_pattern_action = self._action("試験パターンの色を外す", self.clear_test_pattern)
         color_menu.addAction(self.color_rules_action)
         color_menu.addAction(self.clear_colors_action)
+        color_menu.addSeparator()
+        color_menu.addAction(self.import_pattern_action)
+        color_menu.addAction(self.clear_pattern_action)
         color_menu.aboutToShow.connect(self._update_actions)
 
         # ---- 設定 ----
@@ -327,12 +402,14 @@ class MainWindow(QMainWindow):
         self.exclude_combo.setMinimumWidth(160)
         self.exclude_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.exclude_combo.setToolTip(
-            "変化した行だけ・変化したセルの強調で比べない列（除外リスト）を選ぶ。作るのは「変化フィルタの設定…」"
+            "変化した行だけ・変化したセルの強調で比べない列（除外リスト）を選ぶ。"
+            "いちばん下の「除外リストを編集…」で作る・直す"
         )
         self.exclude_combo.activated.connect(self._on_exclude_combo_activated)
         toolbar.addWidget(self.exclude_combo)
         toolbar.addSeparator()
         toolbar.addAction(self.aux_action)
+        toolbar.addAction(self.combined_action)
         toolbar.addSeparator()
 
         toolbar.addWidget(QLabel(" 番号へ移動: "))
@@ -391,6 +468,11 @@ class MainWindow(QMainWindow):
 
         self.status_label = QLabel(self)
         self.statusBar().addWidget(self.status_label, 1)
+        # 全部つなげた表で、今のセルがどのファイルの何行目か。
+        self.location_label = QLabel(self)
+        self.statusBar().addPermanentWidget(self.location_label)
+        self.location_label.hide()
+        self.table.currentRowChanged.connect(lambda _row: self._update_location())
 
     def _build_shortcuts(self) -> None:
         for keys in ("Ctrl+Tab", "Ctrl+PgDown"):
@@ -422,9 +504,10 @@ class MainWindow(QMainWindow):
                 ("Ctrl+D", "変化した行だけ表示（オン／オフ）"),
                 ("Ctrl+Shift+D", "変化したセルを強調（オン／オフ。行は減らさない）"),
                 ("Ctrl+R", "補助 CSV を差し込む（オン／オフ）"),
-                ("Ctrl+G", "番号へ移動の欄へ"),
-                ("Ctrl+Tab / Ctrl+PgDn", "次のタブ"),
-                ("Ctrl+Shift+Tab / Ctrl+PgUp", "前のタブ"),
+                ("Ctrl+Shift+A", "全部つなげて表示（オン／オフ）"),
+                ("Ctrl+G", "番号へ移動の欄へ（全部つなげて表示中は、そのファイルの先頭の行へ）"),
+                ("Ctrl+Tab / Ctrl+PgDn", "次のタブ（全部つなげて表示中は、次のファイルの先頭の行へ）"),
+                ("Ctrl+Shift+Tab / Ctrl+PgUp", "前のタブ（全部つなげて表示中は、前のファイルの先頭の行へ）"),
             ],
         ),
         (
@@ -443,6 +526,7 @@ class MainWindow(QMainWindow):
                 ("Ctrl+A", "すべて選択"),
                 ("行番号をクリック", "行を選択（Ctrl / Shift で複数）"),
                 ("セルを右クリック", "セルのコピー、行に色をつける"),
+                ("xlsm をドロップ", "試験パターン取り込み（列を優先列にし、時刻の行に色をつける）"),
             ],
         ),
         ("設定", [("Ctrl+,", "設定画面"), ("F1", "この一覧")]),
@@ -482,6 +566,7 @@ class MainWindow(QMainWindow):
             cache_limit_mb=self.settings.cache_limit_mb,
             file_pattern=self.settings.file_pattern,
             aux_settings=self.settings.aux_settings(),
+            pattern_settings=self.settings.pattern_settings(),
             aux_columns=self._aux_columns_for_settings(),
             main_columns=(
                 self._current.model.table.columns[:FIXED_COLUMN_COUNT]
@@ -503,13 +588,17 @@ class MainWindow(QMainWindow):
         if dialog.cache_limit_mb() != self.settings.cache_limit_mb:
             self.settings.cache_limit_mb = dialog.cache_limit_mb()
             self.max_cached_cells = self.settings.cache_limit_mb * 1_000_000 // BYTES_PER_CELL
-            self._evict_old_tabs()
+            if not self._check_combined_limit():
+                self._evict_old_tabs()
         if dialog.names() != self.column_names.entries:
             self.set_column_names(dialog.names())
         if dialog.file_pattern() != self.settings.file_pattern:
             self.set_file_pattern(dialog.file_pattern())
         if dialog.aux_settings() != self.settings.aux_settings():
             self.set_aux_settings(dialog.aux_settings())
+        if dialog.pattern_settings() != self.settings.pattern_settings():
+            self.settings.set_pattern_settings(dialog.pattern_settings())
+            self._apply_pattern_all()
 
     @property
     def file_label(self) -> str:
@@ -531,9 +620,17 @@ class MainWindow(QMainWindow):
         """日本語名の一覧を入れ替え、全タブの見出しに反映して保存する。"""
         self.column_names = ColumnNames(list(entries))
         self.settings.set_column_names(self.column_names.entries)
-        for state in self.states:
-            if state.model is not None:
-                state.model.set_names(self.column_names)
+        for model in self._models():
+            model.set_names(self.column_names)
+
+    def _all_states(self) -> list[TabState]:
+        """ファイルごとのタブと、全部つなげた表の状態。"""
+        if self._combined_state is None:
+            return list(self.states)
+        return self.states + [self._combined_state]
+
+    def _models(self) -> list[CsvTableModel]:
+        return [state.model for state in self._all_states() if state.model is not None]
 
     # ---- 文字サイズ ----
 
@@ -551,7 +648,7 @@ class MainWindow(QMainWindow):
             return
         self._save_current_view_state()
         ratio = size / old if old > 0 else 1.0
-        for state in self.states:
+        for state in self._all_states():
             if state.widths:
                 state.widths = {
                     column: max(MIN_COLUMN_WIDTH, round(width * ratio))
@@ -569,6 +666,8 @@ class MainWindow(QMainWindow):
         has_table = self._current is not None and self._current.model is not None
         self.columns_action.setEnabled(has_table)
         self.clear_colors_action.setEnabled(has_table and bool(self._current.manual_colors))
+        self.clear_pattern_action.setEnabled(self._pattern is not None)
+        self._sync_combined_action()
 
     # ---- フォルダ ----
 
@@ -586,10 +685,16 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"フォルダが見つかりません: {folder}", 5000)
             return
         self._flush_filter()
+        self._save_current_view_state()
+        self.table.set_model(None)
         for state in self.states:
             state.discard_data()
+        self._drop_combined_data()
         self._current = None
         self.folder = folder
+        # 中止・上限超えでその場はオフに戻っていても、覚えている設定がオンならまたつなげる。
+        self.combined_on = self.settings.combine_files
+        self.tab_bar.setVisible(not self.combined_on)
         self._forget_aux()
         self.settings.last_folder = str(folder)
         self.setWindowTitle(f"{APP_TITLE} - {folder}")
@@ -609,7 +714,8 @@ class MainWindow(QMainWindow):
             return
         self._flush_filter()
         self._save_current_view_state()
-        current_number = self._current.entry.number if self._current else None
+        index = self.tab_bar.currentIndex()  # 全部つなげて表示中も、隠れたタブの位置は残っている
+        current_number = self.states[index].entry.number if 0 <= index < len(self.states) else None
         self._forget_aux()
 
         old = {state.entry.number: state for state in self.states}
@@ -648,6 +754,16 @@ class MainWindow(QMainWindow):
         if states:
             self.tab_bar.setCurrentIndex(index)
         self.tab_bar.blockSignals(False)
+        if self.combined_on:
+            # 全部つなげて表示中は、読み直してつなげ直す（終わるまで表は空）。
+            self._current = None
+            self.table.set_model(None)
+            self._drop_combined_data()
+            if states:
+                self._start_combine()
+            else:
+                self._combine_failed("")
+            return
         self._show_state(states[index] if states else None)
 
     # ---- タブ ----
@@ -655,9 +771,8 @@ class MainWindow(QMainWindow):
     def _on_color_scheme_changed(self, *_args) -> None:
         """Windows のライト／ダークが切り替わったら強調の色も合わせる。"""
         self.tab_bar.setStyleSheet(tab_bar_style_sheet())
-        for state in self.states:
-            if state.model is not None and state.model.aux is not None:
-                state.model.refresh_theme()
+        for model in self._models():
+            model.refresh_theme()
         self.table.left.viewport().update()
         self.table.right.viewport().update()
 
@@ -667,6 +782,9 @@ class MainWindow(QMainWindow):
         self._show_state(self.states[index] if 0 <= index < len(self.states) else None)
 
     def _step_tab(self, step: int) -> None:
+        if self.combined_on:
+            self._step_file(step)
+            return
         count = self.tab_bar.count()
         if count:
             self.tab_bar.setCurrentIndex((self.tab_bar.currentIndex() + step) % count)
@@ -676,6 +794,9 @@ class MainWindow(QMainWindow):
         if not text.isdigit():
             return
         number = int(text)
+        if self.combined_on:
+            self._jump_to_file(number)
+            return
         for i, state in enumerate(self.states):
             if state.entry.number == number:
                 self.tab_bar.setCurrentIndex(i)
@@ -711,7 +832,12 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentWidget(self.table)
 
         warnings = list(state.result.warnings) if state.result else []
-        duplicate = duplicate_name_warning(state.model.table.columns) if state.model else None
+        # つなげた表は、同じ名前の列の警告もファイルごとに warnings に入れてある。
+        duplicate = (
+            duplicate_name_warning(state.model.table.columns)
+            if state.model and state.combined is None
+            else None
+        )
         if duplicate:
             warnings.append(duplicate)
         self.warning_label.setText("\n".join(f"⚠ {w}" for w in warnings))
@@ -729,6 +855,8 @@ class MainWindow(QMainWindow):
         """
         loaded = [s for s in self.states if s.result is not None]
         total = sum(s.cell_count for s in loaded)
+        if self._combined_state is not None:  # つなげた表は捨てない（その分ほかのタブを捨てる）
+            total += self._combined_state.cell_count
         for state in sorted(loaded, key=lambda s: s.last_used):
             if total <= self.max_cached_cells:
                 break
@@ -742,6 +870,10 @@ class MainWindow(QMainWindow):
             self.table.set_scroll_position(*state.scroll)
 
     def _ensure_model(self, state: TabState) -> None:
+        if state.combined is not None:
+            if state.model is None:
+                self._build_combined_model(state)
+            return
         if state.result is None:
             QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
             try:
@@ -762,6 +894,7 @@ class MainWindow(QMainWindow):
             model.set_priority(self._priority(), self.only_priority_on)
             model.set_view(state.filter_text, self._change_excluded(), self._highlight_excluded())
             state.model = model
+            self._apply_pattern(model)
 
     # ---- フィルタ ----
 
@@ -878,6 +1011,10 @@ class MainWindow(QMainWindow):
         self._apply_change_filter()
 
     def _on_exclude_combo_activated(self, combo_index: int) -> None:
+        if self.exclude_combo.itemData(combo_index) == EDIT_EXCLUDE_ITEM:
+            self._refresh_exclude_combo()  # 選んでいた除外リストの表示に戻してから開く
+            self.edit_change_filter()
+            return
         sets = self.settings.exclude_sets()
         if combo_index <= 0 or combo_index > len(sets):
             self.set_active_exclude_set("")
@@ -898,6 +1035,8 @@ class MainWindow(QMainWindow):
                 f"{len(exclude_set.columns)} 列を比べない: " + describe_columns(exclude_set.columns),
                 Qt.ItemDataRole.ToolTipRole,
             )
+        self.exclude_combo.insertSeparator(self.exclude_combo.count())
+        self.exclude_combo.addItem("除外リストを編集…", EDIT_EXCLUDE_ITEM)
         self.exclude_combo.setCurrentIndex(0 if active is None else active + 1)
         self.exclude_combo.blockSignals(False)
 
@@ -972,6 +1111,10 @@ class MainWindow(QMainWindow):
         aux = self._ensure_aux()
         if aux is None:
             return None
+        combined = self._combined_state
+        if combined is not None and combined.model is model:
+            # つなげた表にはタブに分けずに全部の行を差し込む。
+            return build_aux_view(model.table, aux, self.settings.aux_settings(), to_end=True)
         index = next((i for i, s in enumerate(self.states) if s.model is model), None)
         if index is None:
             return build_aux_view(model.table, aux, self.settings.aux_settings())
@@ -1033,6 +1176,7 @@ class MainWindow(QMainWindow):
     def set_aux_settings(self, value) -> None:
         self.settings.set_aux_settings(value)
         self._forget_aux()
+        self._apply_pattern_all()  # 試験パターンの時刻の列は、空欄なら補助 CSV のキー列と同じ
         if not value.file_name:
             self.aux_on = False
         self._update_aux_action()
@@ -1056,6 +1200,302 @@ class MainWindow(QMainWindow):
             text += "（⚠ " + "／".join(self._aux_table.warnings) + "）"
         return text
 
+    # ---- 試験パターン ----
+
+    def choose_test_pattern(self) -> None:
+        start = self.settings.sets_file_folder or self.settings.last_folder
+        if start and not Path(start).is_dir():
+            start = ""
+        path, _ = QFileDialog.getOpenFileName(
+            self, "試験パターン取り込み", start, "試験パターン (*.xlsm)"
+        )
+        if path:
+            self.settings.sets_file_folder = str(Path(path).parent)
+            self.import_test_pattern(Path(path))
+
+    def import_test_pattern(self, path: Path) -> bool:
+        """xlsm を読み、列を優先列にして（列セットには足さない）、時刻の行に色をつける。"""
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            pattern = load_pattern(Path(path), self.settings.pattern_settings())
+        except PatternError as error:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, "試験パターン取り込み", str(error))
+            return False
+        QApplication.restoreOverrideCursor()
+        self._pattern = pattern
+        self.set_priority(list(pattern.columns))  # 一時的な列セット（ツールバーは「未保存の並び」）
+        self._apply_pattern_all()
+        self._update_actions()
+        self._update_status()
+        message = (
+            f"試験パターン {pattern.path.name} を取り込みました: "
+            f"列 {len(pattern.columns):,} 個・時刻 {len(pattern.times):,} 個"
+        )
+        if self.folder is None:
+            message += "（フォルダを開くと色をつけます）"
+        self.statusBar().showMessage(message, 10000)
+        if pattern.warnings:
+            box = QMessageBox(
+                QMessageBox.Icon.Information,
+                "試験パターン取り込み",
+                "取り込みましたが、読めなかったセルがあります。\n\n" + "\n".join(pattern.warnings[:20]),
+                parent=self,
+            )
+            box.setModal(False)
+            box.show()
+        return True
+
+    def clear_test_pattern(self) -> None:
+        self._pattern = None
+        self._apply_pattern_all()
+        self._update_actions()
+        self._update_status()
+        self.statusBar().showMessage("試験パターンの色を外しました", 3000)
+
+    def _pattern_time_column(self, data: TableData) -> int | None:
+        """試験パターンと比べる時刻の列。設定が空欄なら補助 CSV のキー列と同じ列。"""
+        name = self.settings.pattern_settings().time_column
+        if name:
+            return data.column_index(name)
+        return main_key_column(data, self.settings.aux_settings())
+
+    def _apply_pattern(self, model: CsvTableModel) -> None:
+        if self._pattern is None:
+            if model.pattern_rows:
+                model.set_pattern(frozenset(), None)
+            return
+        rows = pattern_rows(model.table, self._pattern_time_column(model.table), self._pattern.time_set)
+        model.set_pattern(rows, self.settings.pattern_settings().color)
+
+    def _apply_pattern_all(self) -> None:
+        for model in self._models():
+            self._apply_pattern(model)
+        if self._current is not None:
+            self._update_status()
+
+    def _pattern_status(self, model: CsvTableModel) -> str:
+        """ステータスバーに出す、この表で当てはまった試験パターンの時刻の数。"""
+        pattern = self._pattern
+        if pattern is None:
+            return ""
+        column = self._pattern_time_column(model.table)
+        if column is None:
+            name = self.settings.pattern_settings().time_column
+            return f"試験パターン: 時刻の列 {show_column_name(name)} がありません"
+        matched = {seconds_of_text(model.table.rows[row][column]) for row in model.pattern_rows}
+        return f"試験パターン: 時刻 {len(matched):,} / {len(pattern.time_set):,} 個が当てはまる"
+
+    # ---- 全部つなげて表示 ----
+
+    def _sync_combined_action(self) -> None:
+        self.combined_action.blockSignals(True)
+        self.combined_action.setChecked(self.combined_on)
+        self.combined_action.blockSignals(False)
+        # フォルダを開く前でもオンにしておける（開いたときにつなげる）。
+        self.combined_action.setEnabled(self.combined_on or bool(self.states) or self.folder is None)
+
+    def set_combined(self, on: bool) -> None:
+        """全ファイルを 1 つの表にする（オン）か、ファイルごとのタブに戻す（オフ）。"""
+        on = bool(on) and (bool(self.states) or self.folder is None)
+        if on == self.combined_on:
+            self._sync_combined_action()
+            return
+        if self.folder is None:  # まだフォルダを開いていなければ、覚えるだけ
+            self.combined_on = on
+            self.settings.combine_files = on
+            self._sync_combined_action()
+            return
+        self._flush_filter()
+        self._save_current_view_state()
+        self.combined_on = on
+        self.settings.combine_files = on  # 自分で切り替えたときだけ覚える（中止・上限超えでは変えない）
+        self._sync_combined_action()
+        if on:
+            self._start_combine()
+        else:
+            self._cancel_combine()
+            self._leave_combined()
+
+    def _leave_combined(self) -> None:
+        """つなげた表のデータを捨て、タブを出して直前のタブに戻る。"""
+        self.table.set_model(None)
+        self._drop_combined_data()
+        self.tab_bar.show()
+        index = self.tab_bar.currentIndex()
+        self._current = None
+        self._show_state(self.states[index] if 0 <= index < len(self.states) else None)
+
+    def _drop_combined_data(self) -> None:
+        if self._combined_state is not None:
+            if self.table.model() is self._combined_state.model:
+                self.table.set_model(None)
+            self._combined_state.discard_data()
+
+    def _start_combine(self) -> None:
+        """裏で全ファイルを読んでつなげる。進み具合と「中止」の画面を出す。"""
+        self._cancel_combine()
+        items = [(state.entry, state.result) for state in self.states]
+        worker = CombineWorker(items, self.max_cached_cells, self.settings.cache_limit_mb, self)
+        progress = QProgressDialog("ファイルを読み込んでつなげています…", "中止", 0, len(items), self)
+        progress.setWindowTitle("全部つなげて表示")
+        progress.setWindowModality(Qt.WindowModality.WindowModal)
+        progress.setMinimumDuration(300)
+        progress.setAutoClose(False)
+        progress.setAutoReset(False)
+        progress.setValue(0)
+        progress.canceled.connect(worker.requestInterruption)
+        worker.progressed.connect(progress.setValue)
+        # 受け手を self（メインのスレッド）のメソッドにして、終わりの知らせをメインのスレッドで受ける。
+        worker.finished.connect(self._on_combine_finished)
+        self._combine_worker = worker
+        self._combine_progress = progress
+        worker.start()
+
+    def _close_progress(self) -> None:
+        if self._combine_progress is not None:
+            self._combine_progress.canceled.disconnect()
+            self._combine_progress.close()
+            self._combine_progress.deleteLater()
+            self._combine_progress = None
+
+    def _cancel_combine(self) -> None:
+        """読み込み中なら止めて、終わるのを待つ（結果は使わない）。"""
+        worker = self._combine_worker
+        self._combine_worker = None
+        self._close_progress()
+        if worker is not None:
+            worker.requestInterruption()
+            worker.wait()
+            worker.deleteLater()
+
+    def wait_for_combine(self) -> None:
+        """読み込みが終わって表に出るまで待つ（テスト用）。"""
+        while self._combine_worker is not None:
+            self._combine_worker.wait(20)
+            QApplication.processEvents()
+
+    def _on_combine_finished(self) -> None:
+        worker = self._combine_worker
+        if worker is None or not worker.isFinished():
+            return  # 止めた読み込み（_cancel_combine で片付け済み）
+        self._combine_worker = None
+        self._close_progress()
+        worker.deleteLater()
+        if not self.combined_on:
+            return
+        if worker.error:
+            self._combine_failed(worker.error)
+        elif worker.table is None:
+            self._combine_failed("")  # 中止
+        else:
+            self._show_combined(worker.table)
+
+    def _combine_failed(self, message: str) -> None:
+        """つなげられなかった・中止した。オフに戻し、ファイルごとのタブに戻る。"""
+        self.combined_on = False
+        self._sync_combined_action()
+        self._leave_combined()
+        if message:
+            self.statusBar().showMessage(message.replace("\n", " "), 10000)
+            box = QMessageBox(QMessageBox.Icon.Information, "全部つなげて表示", message, parent=self)
+            box.setModal(False)
+            box.show()
+
+    def _check_combined_limit(self) -> bool:
+        """メモリの上限を下げて、つなげた表が上限を超えたらオフに戻す。戻したら True。"""
+        state = self._combined_state
+        if not self.combined_on or state is None or state.combined is None:
+            return False
+        if state.cell_count <= self.max_cached_cells:
+            return False
+        megabytes = state.cell_count * BYTES_PER_CELL // 1_000_000
+        self._combine_failed(
+            f"全部つなげた表は {megabytes:,} MB 以上あり、メモリの上限（{self.settings.cache_limit_mb:,} MB）を"
+            "超えるため、ファイルごとのタブに戻しました。"
+        )
+        return True
+
+    def _show_combined(self, table: CombinedTable) -> None:
+        state = self._combined_state
+        if state is None:
+            folder = self.folder or Path()
+            state = TabState(CsvFileEntry(0, folder / COMBINED_ENTRY_NAME))
+            self._combined_state = state
+        state.discard_data()
+        state.combined = table
+        state.result = LoadResult([], table.data.column_count, table.encoding, table.delimiter, table.warnings)
+        self._current = None
+        self.tab_bar.hide()
+        self._show_state(state)
+
+    def _build_combined_model(self, state: TabState) -> None:
+        table = state.combined
+        colors = {s.entry.path: s.manual_colors for s in self.states}
+        state.manual_colors = SplitColors(
+            table.parts, [colors.setdefault(part.entry.path, {}) for part in table.parts]
+        )
+        model = CsvTableModel(
+            table.data,
+            self._priority(),
+            self,
+            rules=self.color_rules,
+            manual_colors=state.manual_colors,
+            names=self.column_names,
+        )
+        model.set_file_parts([p.start for p in table.parts], [p.present for p in table.parts])
+        model.set_priority(self._priority(), self.only_priority_on)
+        model.set_view(state.filter_text, self._change_excluded(), self._highlight_excluded())
+        state.model = model
+        self._apply_pattern(model)
+
+    def _go_to_part(self, index: int) -> bool:
+        """つなげた表で、parts[index] のファイルの先頭の行（隠れていればその次に見える行）へ移る。"""
+        state = self._current
+        if state is None or state.combined is None or state.model is None:
+            return False
+        start = state.combined.parts[index].start
+        model = state.model
+        for view_row in range(model.rowCount()):
+            if model.source_row(view_row) >= start:
+                self.table.go_to_row(view_row)
+                self._update_location()
+                return True
+        return False
+
+    def _current_part(self) -> int:
+        """つなげた表で、今のセル（なければいちばん上に見えている行）がどのファイルか。"""
+        state = self._current
+        model = state.model
+        row = self.table.current_row()
+        if row < 0:
+            row = self.table.top_row()
+        for view_row in range(row, model.rowCount()):  # 補助の行なら、その下のメインの行で決める
+            source = model.source_row(view_row)
+            if source >= 0:
+                return state.combined.part_index(source)
+        return len(state.combined.parts) - 1
+
+    def _step_file(self, step: int) -> None:
+        state = self._current
+        if state is None or state.combined is None or state.model is None or not state.combined.parts:
+            return
+        count = len(state.combined.parts)
+        self._go_to_part((self._current_part() + step) % count)
+
+    def _jump_to_file(self, number: int) -> None:
+        state = self._current
+        if state is None or state.combined is None:
+            return
+        for i, part in enumerate(state.combined.parts):
+            if part.entry.number == number:
+                if self._go_to_part(i):
+                    self.jump_edit.selectAll()
+                else:
+                    self.statusBar().showMessage(f"番号 {number} のファイルの行は表示されていません", 4000)
+                return
+        self.statusBar().showMessage(f"番号 {number} のファイルはありません", 4000)
+
     # ---- 優先列・列セット ----
 
     def _priority(self) -> list[str]:
@@ -1073,9 +1513,8 @@ class MainWindow(QMainWindow):
         names = self._priority()
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            for state in self.states:
-                if state.model is not None:
-                    state.model.set_priority(names, self.only_priority_on)
+            for model in self._models():
+                model.set_priority(names, self.only_priority_on)
         finally:
             QApplication.restoreOverrideCursor()
         self._sync_only_priority_action()
@@ -1328,9 +1767,8 @@ class MainWindow(QMainWindow):
     def set_color_rules(self, rules: list[ColorRule]) -> None:
         self.color_rules = rules
         self.settings.set_color_rules(rules)
-        for state in self.states:
-            if state.model is not None:
-                state.model.set_rules(rules)
+        for model in self._models():
+            model.set_rules(rules)
 
     # ---- ステータス ----
 
@@ -1354,7 +1792,7 @@ class MainWindow(QMainWindow):
         else:
             columns = f"{model.table.column_count:,} 列"
         parts = [
-            state.entry.path.name,
+            f"全部 {len(state.combined.parts)} ファイル" if state.combined else state.entry.path.name,
             rows,
             columns,
             result.encoding,
@@ -1363,7 +1801,28 @@ class MainWindow(QMainWindow):
         aux_status = self._aux_status(model)
         if aux_status:
             parts.insert(2, aux_status)
+        pattern_status = self._pattern_status(model)
+        if pattern_status:
+            parts.insert(2, pattern_status)
         self.status_label.setText("   |   ".join(parts))
+        self._update_location()
+
+    def _update_location(self) -> None:
+        """全部つなげた表で、今のセルの行がどのファイルの何行目かをステータスバーの右に出す。"""
+        state = self._current
+        text = ""
+        if state is not None and state.combined is not None and state.model is not None:
+            model = state.model
+            row = self.table.current_row()
+            if 0 <= row < model.rowCount():
+                source = model.source_row(row)
+                if source < 0:
+                    text = "補助 CSV の行"
+                else:
+                    part = state.combined.parts[state.combined.part_index(source)]
+                    text = f"{part.entry.path.name} の {source - part.start + 1:,} 行目"
+        self.location_label.setText(text)
+        self.location_label.setVisible(bool(text))
 
     # ---- ドラッグ＆ドロップ・終了 ----
 
@@ -1380,8 +1839,21 @@ class MainWindow(QMainWindow):
                     return path
         return None
 
+    @staticmethod
+    def _dropped_pattern(event) -> Path | None:
+        """ドロップされた試験パターン（xlsm）。なければ None。"""
+        mime = event.mimeData()
+        if not mime.hasUrls():
+            return None
+        for url in mime.urls():
+            if url.isLocalFile():
+                path = Path(url.toLocalFile())
+                if path.is_file() and path.suffix.lower() == PATTERN_SUFFIX:
+                    return path
+        return None
+
     def dragEnterEvent(self, event):
-        if self._dropped_folder(event) is not None:
+        if self._dropped_pattern(event) is not None or self._dropped_folder(event) is not None:
             event.acceptProposedAction()
         else:
             event.ignore()
@@ -1390,12 +1862,18 @@ class MainWindow(QMainWindow):
         self.dragEnterEvent(event)
 
     def dropEvent(self, event):
+        pattern = self._dropped_pattern(event)
+        if pattern is not None:  # xlsm は試験パターンとして取り込む（入っているフォルダは開かない）
+            event.acceptProposedAction()
+            QTimer.singleShot(0, lambda: self.import_test_pattern(pattern))
+            return
         folder = self._dropped_folder(event)
         if folder is not None:
             event.acceptProposedAction()
             self.open_folder(folder)
 
     def closeEvent(self, event):
+        self._cancel_combine()
         rect = self.normalGeometry() if self.isMaximized() else self.geometry()
         if rect.width() > 0 and rect.height() > 0:
             self.settings.window = WindowGeometry(
@@ -1458,10 +1936,10 @@ class MainWindow(QMainWindow):
         self.color_rules = self.settings.color_rules()
         self.column_names = ColumnNames(self.settings.column_names())
         self.max_cached_cells = self.settings.cache_limit_mb * 1_000_000 // BYTES_PER_CELL
-        for state in self.states:
-            if state.model is not None:
-                state.model.set_rules(self.color_rules)
-                state.model.set_names(self.column_names)
+        for model in self._models():
+            model.set_rules(self.color_rules)
+            model.set_names(self.column_names)
+        self._apply_pattern_all()
         size = self.settings.font_size or self.default_font_size
         if size != self.font_size:
             self.set_font_size(size)
@@ -1478,4 +1956,5 @@ class MainWindow(QMainWindow):
             self.set_file_pattern(self.settings.file_pattern)
         else:
             self._apply_change_filter()
-        self._evict_old_tabs()
+        if not self._check_combined_limit():
+            self._evict_old_tabs()

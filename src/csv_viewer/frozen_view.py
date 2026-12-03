@@ -47,6 +47,7 @@ class _CopyTableView(QTableView):
 class FrozenTableWidget(QWidget):
     headerContextMenuRequested = Signal(int, QPoint)  # 表示上の列番号, 画面座標
     zoomRequested = Signal(int)  # Ctrl+ホイール。+1 で大きく、-1 で小さく
+    currentRowChanged = Signal(int)  # 今のセルの行（表示上の行番号。なければ -1）
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -166,6 +167,9 @@ class FrozenTableWidget(QWidget):
             self.right.setSelectionModel(self.left.selectionModel())
             if own is not None:
                 own.deleteLater()
+            self.left.selectionModel().currentRowChanged.connect(
+                lambda current, _previous: self.currentRowChanged.emit(current.row())
+            )
             model.modelAboutToBeReset.connect(self._on_model_about_to_reset)
             model.modelReset.connect(self._on_model_reset)
         for selection in {id(s): s for s in old_selection if s is not None}.values():
@@ -276,6 +280,32 @@ class FrozenTableWidget(QWidget):
         self.right.verticalScrollBar().setValue(vertical)
         self.left.verticalScrollBar().setValue(vertical)
         self.right.horizontalScrollBar().setValue(horizontal)
+
+    def current_row(self) -> int:
+        """今のセルの行（表示上の行番号）。なければ -1。"""
+        selection_model = self.left.selectionModel()
+        if selection_model is None:
+            return -1
+        return selection_model.currentIndex().row()
+
+    def top_row(self) -> int:
+        """いちばん上に見えている行（表示上の行番号）。"""
+        return max(0, self.right.rowAt(0))
+
+    def go_to_row(self, view_row: int) -> None:
+        """その行を一番上に出し、今のセルをその行に移す（列は今のまま）。"""
+        model = self._model
+        if model is None or not 0 <= view_row < model.rowCount():
+            return
+        selection_model = self.left.selectionModel()
+        column = max(0, selection_model.currentIndex().column())
+        index = model.index(view_row, column)
+        selection_model.setCurrentIndex(
+            index, selection_model.SelectionFlag.ClearAndSelect
+        )
+        top = self.left.verticalHeader().sectionPosition(view_row)
+        self.right.verticalScrollBar().setValue(top)
+        self.left.verticalScrollBar().setValue(top)
 
     # ---- コピー ----
 

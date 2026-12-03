@@ -58,3 +58,32 @@ def test_to_tsv_quotes_special_cells():
     assert to_tsv([["a", "b"], ["c\td", 'say "hi"'], ["x\ny", ""]]) == (
         'a\tb\r\n"c\td"\t"say ""hi"""\r\n"x\ny"\t'
     )
+
+
+def test_fast_change_detection_matches_same_value():
+    import random
+
+    from csv_viewer.table_data import TableData, same_value
+
+    pool = [
+        "1", "01", "1.0", "1,000", "1000", "", "  ", " 1 ", "abc", "nan", "inf", "1e3", "1_0",
+        "0", "-0", ".5", "0.50", "１", "１.５", "1.5", "1e999", "+3.25", "3.25",
+        "山", ",,1", ".", "-", "1.e5", "　3", "Infinity",
+    ]
+    for a in pool:
+        for b in pool:
+            data = TableData([["h"], [b], [a]], 1)
+            assert (1 in data.column_change(0)) == (a != b and not same_value(a, b)), (a, b)
+    random.seed(1)
+    numbers = ["1", "1.0", "1000", "1e3", "0", "-0", ".5", "0.50", "3.25", "1,000", ""]
+    for values in (pool, numbers, numbers[:-2]):
+        rows = [[random.choice(values), random.choice(pool)] for _ in range(400)]
+        data = TableData([["a", "b"]] + rows, 2)
+        for column in range(2):
+            expected = {
+                i
+                for i in range(1, len(rows))
+                if rows[i][column] != rows[i - 1][column]
+                and not same_value(rows[i][column], rows[i - 1][column])
+            }
+            assert data.column_changes()[column] == expected

@@ -337,3 +337,23 @@ def test_only_priority_hides_rest_and_limits_change_filter(window, folder):
     assert not window.only_priority_on
     assert not window.only_priority_action.isChecked()
     assert len(column_names(window)) == 7
+
+
+def test_exclude_combo_opens_editor_and_keeps_selection(window, monkeypatch):
+    from csv_viewer.main_window import EDIT_EXCLUDE_ITEM
+
+    window.settings.set_exclude_sets([ColumnSet("a", ["x"]), ColumnSet("b", ["y"])])
+    window.settings.active_exclude_set = "b"
+    window._refresh_exclude_combo()
+    combo = window.exclude_combo
+    last = combo.count() - 1
+    assert combo.itemData(last) == EDIT_EXCLUDE_ITEM
+    assert combo.currentIndex() == 2
+
+    opened = []
+    monkeypatch.setattr(window, "edit_change_filter", lambda: opened.append(1))
+    combo.setCurrentIndex(last)
+    window._on_exclude_combo_activated(last)
+    assert opened and combo.currentIndex() == 2  # 選んでいた除外リストのまま
+    assert window.settings.active_exclude_set == "b"
+    assert window.change_settings_action.text() == "除外リストの編集…"

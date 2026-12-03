@@ -1,4 +1,4 @@
-"""変化フィルタの設定ダイアログ：除外リスト（変化を比べない列）を作って選ぶ。
+"""除外リストの編集ダイアログ：除外リスト（変化を比べない列）を作って選ぶ。
 
 上で除外リストを選び（新規・名前の変更・削除・並べ替え）、下の左右の一覧で中身を決める。
 左は今のタブの列と、上の行から値が変わった割合（変化率）。右が除外する列で、
@@ -83,7 +83,7 @@ class ChangeFilterDialog(QDialog):
     ):
         """table: 今のタブの表（列と変化率に使う）。ないときは列の一覧が空になる。"""
         super().__init__(parent)
-        self.setWindowTitle("変化フィルタの設定")
+        self.setWindowTitle("除外リストの編集")
         self.resize(920, 620)
         self._names = names or ColumnNames()
         self._sets = [ColumnSet(s.name, list(s.columns)) for s in sets]

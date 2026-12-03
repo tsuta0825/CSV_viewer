@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
@@ -144,6 +145,26 @@ class CsvTableModel(QAbstractTableModel):
         self._rule_colors = evaluate_rules(data, rules or [])
         self._brushes: dict[str, tuple[QBrush, QBrush]] = {}
         self.names = names or ColumnNames()
+        # 全ファイルをつなげた表のとき、ファイルごとの先頭の行と、そのファイルにある列（全部なら None）。
+        self._part_starts: list[int] = []
+        # 試験パターンの時刻の行（元の行番号）とその色。手でつけた色より弱く、ルールの色より強い。
+        self.pattern_rows: frozenset[int] = frozenset()
+        self.pattern_color: str | None = None
+        self._part_present: list[frozenset[int] | None] = []
+
+    def set_file_parts(self, starts: list[int], present: list[frozenset[int] | None]) -> None:
+        """つなげた表で、ファイルにない列のセルを灰色にするための情報を渡す。"""
+        if any(p is not None for p in present):
+            self._part_starts = list(starts)
+            self._part_present = list(present)
+        else:
+            self._part_starts, self._part_present = [], []
+        self.refresh_theme()
+
+    def _missing_in_file(self, row: int, column: int) -> bool:
+        """つなげた表で、元の行 row のファイルに列 column がなければ True。"""
+        present = self._part_present[bisect_right(self._part_starts, row) - 1]
+        return present is not None and column not in present
 
     # ---- 日本語名・見出し ----
 
@@ -174,11 +195,22 @@ class CsvTableModel(QAbstractTableModel):
     # ---- 行の色 ----
 
     def row_color(self, view_row: int) -> str | None:
-        """手でつけた色かルールの色。補助の行には色をつけない。"""
+        """手でつけた色 ＞ 試験パターンの色 ＞ ルールの色。補助の行には色をつけない。"""
         source = self._row_order[view_row]
         if source < 0:
             return None
-        return self.manual_colors.get(source) or self._rule_colors[source]
+        manual = self.manual_colors.get(source)
+        if manual:
+            return manual
+        if source in self.pattern_rows:
+            return self.pattern_color
+        return self._rule_colors[source]
+
+    def set_pattern(self, rows: frozenset[int], color: str | None) -> None:
+        """試験パターンの時刻の行を塗る（rows が空なら外す）。"""
+        self.pattern_rows = rows
+        self.pattern_color = color if rows else None
+        self.refresh_colors()
 
     def _brush_pair(self, color: str) -> tuple[QBrush, QBrush]:
         pair = self._brushes.get(color)
@@ -237,7 +269,9 @@ class CsvTableModel(QAbstractTableModel):
         row = self._row_order[view_row]
         column = self._column_order[view_column]
         if row >= 0:
-            return column < 0
+            if column < 0:
+                return True
+            return bool(self._part_starts) and self._missing_in_file(row, column)
         return column >= 0 and (self.aux is None or column != self.aux.main_key)
 
     def cell_text(self, view_row: int, view_column: int) -> str:
@@ -281,7 +315,7 @@ class CsvTableModel(QAbstractTableModel):
         if column not in self._change_columns:
             return False
         row = self._row_order[view_row]
-        return row >= 0 and row in self.table.column_changes()[column]
+        return row >= 0 and row in self.table.column_change(column)
 
     # ---- 状態の変更 ----
 
@@ -401,7 +435,7 @@ class CsvTableModel(QAbstractTableModel):
                 return _ALIGN_RIGHT
             return _ALIGN_LEFT
         if role == _BACKGROUND or role == _FOREGROUND:
-            if self.aux is not None and not self.aux.problem:
+            if (self.aux is not None and not self.aux.problem) or self._part_starts:
                 if self.is_absent(index.row(), index.column()):
                     color = self._absent_color
                 elif self.is_aux_row(index.row()):

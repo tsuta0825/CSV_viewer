@@ -3,6 +3,7 @@
 「表示」タブ: 表の文字サイズ。
 「日本語名」タブ: C のソースから列の日本語名を取得する・CSV でインポート／エクスポートする。
 「補助 CSV」タブ: 差し込む補助 CSV のファイル名・キー列・見出しと行番号の頭の文字・表示しない列。
+「試験パターン」タブ: xlsm のどこから時刻と列名を読むか、比べる時刻の列、塗る色。
 「その他」タブ: 読み込むファイル名の形、メモリの上限。
 OK を押すまで、ここでの変更はアプリに反映しない。
 """
@@ -12,9 +13,10 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QColorDialog,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -45,6 +47,7 @@ from .column_names import (
     save_names_csv,
 )
 from .loader import DEFAULT_FILE_PATTERN, check_file_pattern, describe_file_pattern
+from .pattern_import import PatternSettings, check_cell
 from .settings import (
     DEFAULT_CACHE_LIMIT_MB,
     MAX_FONT_SIZE,
@@ -73,6 +76,7 @@ class SettingsDialog(QDialog):
         aux_settings: AuxSettings | None = None,
         aux_columns: list[str] | None = None,
         main_columns: list[str] | None = None,
+        pattern_settings: PatternSettings | None = None,
     ):
         """aux_columns: 今のフォルダの補助 CSV の列名（見つからなければ None）。
         main_columns: 今のタブの列名（メインのキー列の候補）。
@@ -91,6 +95,8 @@ class SettingsDialog(QDialog):
             aux_settings or AuxSettings(), aux_columns, main_columns or []
         )
         self.tabs.addTab(self.aux_page, "補助 CSV")
+        self.pattern_page = self._build_pattern_tab(pattern_settings or PatternSettings(), main_columns or [])
+        self.tabs.addTab(self.pattern_page, "試験パターン")
         self.other_page = self._build_other_tab(cache_limit_mb, file_pattern)
         self.tabs.addTab(self.other_page, "その他")
 
@@ -325,7 +331,69 @@ class SettingsDialog(QDialog):
             self.aux_file_edit.setFocus()
             QMessageBox.warning(self, "設定", f"補助 CSV のファイル名が正しくありません。\n{problem}")
             return
+        for edit in (self.time_cell_edit, self.column_cell_edit):
+            problem = check_cell(edit.text())
+            if problem:
+                self.tabs.setCurrentWidget(self.pattern_page)
+                edit.setFocus()
+                QMessageBox.warning(self, "設定", f"試験パターンのセルの場所が正しくありません。\n{problem}")
+                return
         super().accept()
+
+    # ---- 試験パターン ----
+
+    def _build_pattern_tab(self, settings: PatternSettings, main_columns: list[str]) -> QWidget:
+        page = QWidget(self)
+        intro = QLabel(
+            "「行の色」→「試験パターン取り込み…」（または xlsm のドラッグ＆ドロップ）で、xlsm から"
+            "時刻と列名を読みます。値が 1 つ以上ある列を優先列として左に並べ、時刻の行に色をつけます。"
+            "時刻は時・分・秒だけで比べます（日付は無視し、秒より細かいところは切り捨てます）。",
+            page,
+        )
+        intro.setWordWrap(True)
+        self.sheet_edit = QLineEdit(settings.sheet, page)
+        self.sheet_edit.setPlaceholderText("空欄ならいちばん左のシート")
+        self.time_cell_edit = QLineEdit(settings.time_cell, page)
+        self.time_cell_edit.setToolTip("ここから下へ、最初の空欄の手前まで時刻を読む")
+        self.column_cell_edit = QLineEdit(settings.column_cell, page)
+        self.column_cell_edit.setToolTip("ここから右へ、最初の空欄の手前まで列名を読む")
+        self.time_column_combo = self._key_combo(
+            page, settings.time_column, main_columns, "空欄なら補助 CSV のメインのキー列と同じ列"
+        )
+        self._pattern_color = settings.color
+        self.pattern_color_button = QPushButton(page)
+        self.pattern_color_button.setAutoDefault(False)
+        self.pattern_color_button.clicked.connect(self._choose_pattern_color)
+        self._show_pattern_color()
+        form = QFormLayout(page)
+        form.addRow(intro)
+        form.addRow("シート名:", self.sheet_edit)
+        form.addRow("時刻の先頭のセル:", self.time_cell_edit)
+        form.addRow("列名の先頭のセル:", self.column_cell_edit)
+        form.addRow("メインの時刻の列:", self.time_column_combo)
+        form.addRow("塗る色:", self.pattern_color_button)
+        return page
+
+    def _show_pattern_color(self) -> None:
+        color = self._pattern_color
+        text = "#000000" if QColor(color).lightness() > 128 else "#ffffff"
+        self.pattern_color_button.setText(color)
+        self.pattern_color_button.setStyleSheet(f"background: {color}; color: {text};")
+
+    def _choose_pattern_color(self) -> None:
+        color = QColorDialog.getColor(QColor(self._pattern_color), self, "試験パターンの色")
+        if color.isValid():
+            self._pattern_color = color.name()
+            self._show_pattern_color()
+
+    def pattern_settings(self) -> PatternSettings:
+        return PatternSettings(
+            sheet=self.sheet_edit.text(),
+            time_cell=self.time_cell_edit.text().strip().upper(),
+            column_cell=self.column_cell_edit.text().strip().upper(),
+            time_column=self._key_name(self.time_column_combo),
+            color=self._pattern_color,
+        )
 
     # ---- 補助 CSV ----
 

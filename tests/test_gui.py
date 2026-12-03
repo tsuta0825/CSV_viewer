@@ -556,6 +556,9 @@ def test_settings_dialog_spec_and_cache_limit_are_applied(window, monkeypatch, t
         def aux_settings(self):
             return window.settings.aux_settings()
 
+        def pattern_settings(self):
+            return window.settings.pattern_settings()
+
     monkeypatch.setattr(mw, "SettingsDialog", FakeDialog)
     window.open_settings()
     assert window.font_size == 12

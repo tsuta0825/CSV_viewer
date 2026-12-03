@@ -28,7 +28,7 @@ def test_new_file_has_every_item_with_comments(tmp_path: Path):
     AppSettings(path)
     text = path.read_text(encoding="utf-8")
     data = tomllib.loads(text)
-    assert set(data) == {"display", "files", "priority", "exclude", "aux", "c_source", "window", "state"}
+    assert set(data) == {"display", "files", "priority", "exclude", "aux", "test_pattern", "c_source", "window", "state"}
     assert data["c_source"]["struct_type"] == "ValueInfo" and data["c_source"]["column_field"] == 8
     assert data["files"]["file_pattern"] == "OC_#.csv"
     assert "# 表の文字サイズ" in text and "  between: " in text  # 説明と test の一覧

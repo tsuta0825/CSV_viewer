@@ -34,6 +34,7 @@ from .column_names import (
 )
 from .column_sets import ColumnSet, sets_from_json
 from .loader import DEFAULT_FILE_PATTERN, check_file_pattern
+from .pattern_import import DEFAULT_PATTERN_COLOR, PatternSettings, check_cell
 
 ORGANIZATION = "csv_viewer"
 APPLICATION = "csv_viewer"
@@ -89,6 +90,7 @@ def default_values() -> dict:
     """すべての項目の標準の値。"""
     return {
         "font_size": None,
+        "combine_files": False,
         "file_pattern": DEFAULT_FILE_PATTERN,
         "cache_limit_mb": DEFAULT_CACHE_LIMIT_MB,
         "priority": [],
@@ -97,12 +99,32 @@ def default_values() -> dict:
         "exclude_sets": [],
         "color_rules": [],
         "aux": AuxSettings(),
+        "pattern": PatternSettings(),
         "c_source_file": "",
         "c_source_spec": CSourceSpec(),
         "window": None,
         "last_folder": "",
         "sets_file_folder": "",
     }
+
+
+def _is_color(text: str) -> bool:
+    return len(text) == 7 and text[0] == "#" and all(c in "0123456789abcdefABCDEF" for c in text[1:])
+
+
+def clean_pattern_settings(raw: dict) -> PatternSettings:
+    """試験パターンの設定。おかしな値は標準の値にする（列名とシート名は空白も含めてそのまま）。"""
+    default = PatternSettings()
+    time_cell = _text(raw.get("time_cell")).strip().upper()
+    column_cell = _text(raw.get("column_cell")).strip().upper()
+    color = _text(raw.get("color")).strip()
+    return PatternSettings(
+        sheet=_text(raw.get("sheet")),
+        time_cell=time_cell if time_cell and check_cell(time_cell) is None else default.time_cell,
+        column_cell=column_cell if column_cell and check_cell(column_cell) is None else default.column_cell,
+        time_column=_text(raw.get("time_column")),
+        color=color.lower() if _is_color(color) else DEFAULT_PATTERN_COLOR,
+    )
 
 
 def _text(value, default: str = "") -> str:
@@ -132,6 +154,7 @@ def values_from_toml(data: dict) -> dict:
     display = _table(data, "display")
     size = _int(display.get("font_size"), 0)
     values["font_size"] = size if MIN_FONT_SIZE <= size <= MAX_FONT_SIZE else None
+    values["combine_files"] = display.get("combine_files") is True
 
     files = _table(data, "files")
     pattern = _text(files.get("file_pattern"), DEFAULT_FILE_PATTERN).strip()
@@ -165,6 +188,8 @@ def values_from_toml(data: dict) -> dict:
         row_prefix=_text(aux.get("row_prefix"), DEFAULT_ROW_PREFIX),
         hidden_columns=tuple(_names(aux.get("hidden_columns"))),
     )
+
+    values["pattern"] = clean_pattern_settings(_table(data, "test_pattern"))
 
     source = _table(data, "c_source")
     values["c_source_file"] = _text(source.get("file"))
@@ -247,6 +272,14 @@ def values_to_toml(values: dict) -> str:
         str(values["font_size"] or 0),
         [f"表の文字サイズ（pt、{MIN_FONT_SIZE}〜{MAX_FONT_SIZE}）。0 なら Windows の標準のサイズ。"],
     )
+    item(
+        "combine_files",
+        "true" if values["combine_files"] else "false",
+        [
+            "「全部つなげて表示」（全ファイルを 1 つの表にする）。true ならフォルダを開いたときにつなげる。",
+            "メニューでオン／オフを切り替えるとアプリが書き換える。",
+        ],
+    )
 
     section("files", ["読み込むファイル"])
     item(
@@ -293,7 +326,7 @@ def values_to_toml(values: dict) -> str:
         [
             "変化フィルタ（変化した行だけ・変化したセルを強調）の除外リスト。",
             "除外リストは 1 つごとに [[exclude.sets]] を書く（name と、変化を比べない列名の columns）。",
-            "「表示」→「変化フィルタの設定…」でも編集できる。",
+            "「表示」→「除外リストの編集…」でも編集できる。",
         ],
     )
     item(
@@ -364,6 +397,21 @@ def values_to_toml(values: dict) -> str:
     item("hidden_columns", toml_names(aux.hidden_columns), ["表示しない補助の列の列名の一覧。"])
 
     spec: CSourceSpec = values["c_source_spec"]
+    pattern: PatternSettings = values["pattern"]
+    section("test_pattern", ["試験パターン（xlsm）の取り込み（「設定」→「設定…」→「試験パターン」でも変えられる）"])
+    item("sheet", toml_string(pattern.sheet), ["読むシートの名前。空欄ならいちばん左のシート。"])
+    item("time_cell", toml_string(pattern.time_cell), ["時刻の先頭のセル。ここから下へ、最初の空欄の手前まで読む。"])
+    item("column_cell", toml_string(pattern.column_cell), ["列名の先頭のセル。ここから右へ、最初の空欄の手前まで読む。"])
+    item(
+        "time_column",
+        toml_string(pattern.time_column),
+        [
+            "メインの CSV の時刻の列名。空欄なら補助 CSV のキー列と同じ列。",
+            "時・分・秒だけで比べる（日付は無視し、秒より細かいところは切り捨てる）。",
+        ],
+    )
+    item("color", toml_string(pattern.color), ["試験パターンの時刻の行を塗る色（#rrggbb）。"])
+
     section("c_source", ["列の日本語名を取り出す C のソース（「設定」→「設定…」→「日本語名」でも変えられる）"])
     item("file", toml_string(values["c_source_file"]), ["C のソースファイルの場所。"])
     item(
@@ -618,6 +666,15 @@ class AppSettings:
         self._set("sets_file_folder", str(value))
 
     @property
+    def combine_files(self) -> bool:
+        """「全部つなげて表示」を使うか（オン／オフを次回に引き継ぐ）。"""
+        return self._values["combine_files"]
+
+    @combine_files.setter
+    def combine_files(self, value: bool) -> None:
+        self._set("combine_files", bool(value))
+
+    @property
     def font_size(self) -> int | None:
         """表の文字サイズ（pt）。決めていなければ None（OS の標準）。"""
         return self._values["font_size"]
@@ -651,6 +708,12 @@ class AppSettings:
     def file_pattern(self, value: str) -> None:
         value = value.strip()
         self._set("file_pattern", value if check_file_pattern(value) is None else DEFAULT_FILE_PATTERN)
+
+    def pattern_settings(self) -> PatternSettings:
+        return self._values["pattern"]
+
+    def set_pattern_settings(self, value: PatternSettings) -> None:
+        self._set("pattern", clean_pattern_settings(value.__dict__))
 
     def aux_settings(self) -> AuxSettings:
         return self._values["aux"]

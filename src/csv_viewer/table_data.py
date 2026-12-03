@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import gc
+import re
 from collections.abc import Iterable
+from contextlib import contextmanager
+from itertools import compress, repeat
+from operator import ne
 
 FIXED_COLUMN_COUNT = 3
 
@@ -91,6 +96,21 @@ def same_value(a: str, b: str) -> bool:
     return number is not None and number == to_number(b)
 
 
+@contextmanager
+def _gc_paused():
+    """大量の小さなリストを作る間は、ごみ集めを止める（止めないと 2〜3 割遅い）。"""
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if enabled:
+            gc.enable()
+
+
+_BATCH_COLUMNS = 8  # これより多くの列の変化をまとめて計算するときは zip で列にする
+
+
 class TableData:
     """1 ファイル分の表。1 行目は常にヘッダー（列名）として扱う。"""
 
@@ -101,7 +121,8 @@ class TableData:
         # 列名はそのまま。空欄の列や、ヘッダーより列が多い行の分は「列N」と呼ぶ。
         self.columns = clean_header(header, column_count)
         self._numeric: dict[int, bool] = {}
-        self._changes: list[frozenset[int]] | None = None
+        self._changes: dict[int, frozenset[int]] = {}  # 列番号 → 上の行から変わった行（計算した列だけ）
+        self._all_changes: list[frozenset[int]] | None = None
 
     @property
     def row_count(self) -> int:
@@ -130,27 +151,47 @@ class TableData:
 
     # ---- 変化フィルタ ----
 
+    def column_change(self, column: int) -> frozenset[int]:
+        """列 column の、すぐ上の行から値が変わった行（元の行番号）。先頭の行は含まない。
+
+        比べる列だけを計算するよう、列ごとに計算して覚える。
+        """
+        found = self._changes.get(column)
+        if found is None:
+            found = _changed_indexes([row[column] for row in self.rows])
+            self._changes[column] = found
+        return found
+
+    def _compute_changes(self, columns: list[int]) -> None:
+        """まだ計算していない列が多ければ、zip でまとめて列にして計算する（1 列ずつ取り出すより速い）。"""
+        missing = {column for column in columns if column not in self._changes}
+        if len(missing) < _BATCH_COLUMNS or len(self.rows) < 2:
+            return
+        with _gc_paused():
+            for column, values in enumerate(zip(*self.rows)):
+                if column in missing:
+                    self._changes[column] = _changed_indexes(values)
+
     def column_changes(self) -> list[frozenset[int]]:
-        """列ごとの、すぐ上の行から値が変わった行（元の行番号）の集まり。先頭の行は含まない。"""
-        if self._changes is None:
+        """全部の列の column_change（変化率の自動検出で使う）。"""
+        if self._all_changes is None:
             changes: list[frozenset[int]] = [frozenset()] * self.column_count
             if len(self.rows) > 1:
-                for column, values in enumerate(zip(*self.rows)):
-                    if column >= self.column_count:
-                        break
-                    changes[column] = frozenset(
-                        i
-                        for i in range(1, len(values))
-                        if values[i] != values[i - 1] and not same_value(values[i], values[i - 1])
-                    )
-            self._changes = changes
-        return self._changes
+                with _gc_paused():
+                    for column, values in enumerate(zip(*self.rows)):  # まとめて列にする方が速い
+                        if column >= self.column_count:
+                            break
+                        if column not in self._changes:
+                            self._changes[column] = _changed_indexes(values)
+                        changes[column] = self._changes[column]
+            self._all_changes = changes
+        return self._all_changes
 
     def change_rate(self, column: int) -> float:
         """2 行目以降のうち、上の行から値が変わった行の割合（0〜1）。"""
         if len(self.rows) < 2:
             return 0.0
-        return len(self.column_changes()[column]) / (len(self.rows) - 1)
+        return len(self.column_change(column)) / (len(self.rows) - 1)
 
     def compared_columns(self, excluded: Iterable[str]) -> list[int]:
         """変化を比べる列（元の列番号）。固定列と、除外リストの列名の列は比べない。"""
@@ -166,10 +207,10 @@ class TableData:
         mask = [False] * len(self.rows)
         if mask:
             mask[0] = True
-        changes = self.column_changes()
-        for column in columns:
-            for row in changes[column]:
-                mask[row] = True
+        columns = list(columns)
+        self._compute_changes(columns)
+        for row in set().union(*(self.column_change(column) for column in columns)):
+            mask[row] = True
         return mask
 
     def row_order(self, change_columns: list[int] | None = None) -> list[int]:
@@ -181,6 +222,56 @@ class TableData:
         if change_columns is None:
             return list(range(len(self.rows)))
         return [i for i, hit in enumerate(self.changed_rows(change_columns)) if hit]
+
+
+def _plain_numbers(texts) -> list[float] | None:
+    """全部が float() で読めて、to_number と同じ結果になるなら数値のリスト（C の速さで変換する）。
+
+    , _ nan inf や全角数字を含むと決まりが違うので None。
+    """
+    joined = "".join(texts)
+    if not joined.isascii() or any(mark in joined for mark in ",_nNiI"):
+        return None
+    try:
+        return list(map(float, texts))
+    except ValueError:
+        return None
+
+
+# float() が読める形（nan・inf・_ を除く）。to_number と同じく , は先に取り除いてから当てはめる。
+_NUMBER_PATTERN = re.compile(r"\s*[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?\s*")
+
+
+def _changed_indexes(values) -> frozenset[int]:
+    """すぐ上と same_value でない値の位置（先頭は含まない）。
+
+    行数×列数ぶん回るので、1 セルずつの Python の処理を避け、map で C の速さで回す。
+    1. 列の全部が数値なら、数値にして比べる。
+    2. そうでなければ、値の種類ごとに数値にし（数値でなければ文字列のまま）、それで比べる。
+    """
+    count = len(values)
+    if count < 2:
+        return frozenset()
+    keys = _plain_numbers(values)
+    if keys is None:
+        unique = list(set(values))
+        if not "".join(compress(unique, map(str.isdigit, unique))).isascii():
+            # 全角数字どうしは same_value の近道で数値として比べないので、1 行ずつ比べる。
+            return _changed_indexes_slow(values)
+        cleaned = list(map(str.replace, unique, repeat(","), repeat("")))
+        is_number = list(map(_NUMBER_PATTERN.fullmatch, cleaned))
+        keys_of = dict(zip(unique, unique))  # 数値でなければ文字列のまま比べる
+        keys_of.update(zip(compress(unique, is_number), map(float, compress(cleaned, is_number))))
+        keys = list(map(keys_of.__getitem__, values))
+    return frozenset(compress(range(1, count), map(ne, keys[1:], keys[:-1])))
+
+
+def _changed_indexes_slow(values) -> frozenset[int]:
+    return frozenset(
+        i
+        for i in range(1, len(values))
+        if values[i] != values[i - 1] and not same_value(values[i], values[i - 1])
+    )
 
 
 def compute_column_order(
