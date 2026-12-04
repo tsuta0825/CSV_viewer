@@ -130,6 +130,11 @@ export class TileCache {
   }
 
   /** 表を替えたら呼ぶ（もう取りに行かない。届いた分は、次の版が届くまでの代わりに使うことがある）。 */
+  /** 取りに行っているタイルがあるか、まだ前の版の中身を出している */
+  get busy(): boolean {
+    return this.pending.size > 0 || this.previous !== null;
+  }
+
   dispose(): void {
     this.disposed = true;
     this.previous = null;

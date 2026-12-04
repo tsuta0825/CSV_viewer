@@ -36,6 +36,7 @@ import {
   type ThemeKey,
 } from "./api";
 import { runBench } from "./bench";
+import { runOps } from "./benchOps";
 import { ColorDialog, CombineProgress, ShortcutsDialog, TextPrompt } from "./dialogs";
 import { ColorRulesDialog, ColumnSetsDialog, ExcludeDialog, PriorityDialog } from "./editors";
 import { SettingsDialog } from "./settings";
@@ -240,7 +241,7 @@ export function App() {
   });
   const messages = useRef(Promise.resolve());
   const loadingCells = useRef(0);
-  const bench = useRef<{ file: string; started: number } | null>(null);
+  const bench = useRef<{ file: string; started: number; ops: boolean } | null>(null);
 
   const px = fontPx(fontSize);
   const theme = useMemo(() => gridTheme(dark, px), [dark, px]);
@@ -658,7 +659,8 @@ export function App() {
       fontSizeRef.current = info.fontSize ?? DEFAULT_FONT_SIZE;
       applySnapshot(info.snapshot);
       const path = info.args.find((a) => !a.startsWith("--"));
-      if (info.args.includes("--bench") && path) bench.current = { file: path, started: performance.now() };
+      const ops = info.args.includes("--bench-ops");
+      if ((ops || info.args.includes("--bench")) && path) bench.current = { file: path, started: performance.now(), ops };
       if (path) void run({ kind: "openPath", path });
     });
     const unlistenTheme = listen<ThemeKey>("theme", (event) => setThemeKey(event.payload));
@@ -687,7 +689,7 @@ export function App() {
   // ---- 表のセル ----
 
   const viewPointer = table?.key.split(":")[0] ?? "";
-  const cacheRef = useRef<{ cache: TileCache; pointer: string; rows: number; columns: number } | null>(null);
+  const cacheRef = useRef<{ cache: TileCache; key: string; pointer: string; rows: number; columns: number } | null>(null);
   const cache = useMemo(() => {
     const old = cacheRef.current;
     old?.cache.dispose();
@@ -714,7 +716,7 @@ export function App() {
       },
       same ? old.cache : null,
     );
-    cacheRef.current = { cache: created, pointer: viewPointer, rows: table.rowCount, columns: table.columns.length };
+    cacheRef.current = { cache: created, key: table.key, pointer: viewPointer, rows: table.rowCount, columns: table.columns.length };
     return created;
     // 鍵が同じなら同じ中身
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -927,10 +929,43 @@ export function App() {
   // ---- 計測モード ----
   // 開いて見えているセルが全部届くまでの時間を測り、スクロールして測る
 
+  /** 今の表の、見えているセルが全部描かれるまで待つ（全部つなげている間も待つ）。 */
+  const waitShown = useCallback(
+    () =>
+      new Promise<void>((resolve) => {
+        let frames = 0;
+        const check = () => {
+          frames++;
+          loadingCells.current = 0;
+          gridRef.current?.updateCells([]);
+          requestAnimationFrame(() => {
+            const s = snapRef.current;
+            const current = cacheRef.current;
+            const ready =
+              s !== null &&
+              !s.combining &&
+              (s.table === null ||
+                (current !== null && current.key === s.table.key && !current.cache.busy && loadingCells.current === 0));
+            if ((!ready || frames < 1) && frames < 20000) check();
+            else resolve();
+          });
+        };
+        requestAnimationFrame(check);
+      }),
+    [],
+  );
+
   useEffect(() => {
     const started = bench.current;
     if (table === null || started === null || widths.length === 0) return;
     bench.current = null;
+    if (started.ops) {
+      void waitShown().then(async () => {
+        log(JSON.stringify({ name: "first", epoch: Date.now() }));
+        await runOps({ run, waitShown, snapshot: () => snapRef.current, log });
+      });
+      return;
+    }
     let frames = 0;
     const check = () => {
       frames++;
@@ -959,7 +994,7 @@ export function App() {
       });
     };
     requestAnimationFrame(check);
-  }, [table, widths, copyRanges]);
+  }, [table, widths, copyRanges, run, waitShown]);
 
   // ---- 画面 ----
 
