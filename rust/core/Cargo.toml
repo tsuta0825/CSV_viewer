@@ -1,0 +1,9 @@
+[package]
+name = "csv_viewer_core"
+description = "CSV ビューアの中身（画面に関係しない部分）"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+csv = "1"
+encoding_rs = "0.8"
