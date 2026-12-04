@@ -15,6 +15,7 @@ pub mod settings;
 mod pyunicode;
 pub mod table;
 pub mod text;
+pub mod view;
 
 pub use loader::{load_csv, LoadResult};
 pub use table::{Grid, Table};

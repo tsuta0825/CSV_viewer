@@ -11,7 +11,14 @@
   },
   "app": {
     "windows": [
-      { "title": "CSV ビューア（Rust 版の試作）", "width": 1500, "height": 950 }
+      {
+        "label": "main",
+        "title": "CSVビュアー",
+        "width": 1200,
+        "height": 760,
+        "visible": false,
+        "browserAcceleratorKeys": false
+      }
     ],
     "security": { "csp": null }
   },

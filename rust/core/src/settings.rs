@@ -399,7 +399,19 @@ pub fn values_from_toml(data: &TomlTable) -> SettingsValues {
 pub fn parse_toml(data: &[u8]) -> Result<TomlTable, String> {
     let data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
     let text = std::str::from_utf8(data).map_err(|e| format!("UTF-8 として読めません: {e}"))?;
-    text.parse::<TomlTable>().map_err(|e| e.to_string().trim_end().to_owned())
+    text.parse::<TomlTable>().map_err(|e| toml_error_text(text, &e))
+}
+
+/// TOML の読み込みエラーを 1 行の文にする（Python 版の tomllib と同じく、何行目・何文字目か）。
+fn toml_error_text(text: &str, error: &toml::de::Error) -> String {
+    let message = error.message().trim_end().replace('\n', " ");
+    let Some(span) = error.span() else {
+        return message;
+    };
+    let before = &text[..span.start.min(text.len())];
+    let line = before.matches('\n').count() + 1;
+    let column = before.rsplit('\n').next().map_or(0, |s| s.chars().count()) + 1;
+    format!("{message} (at line {line}, column {column})")
 }
 
 // ---- 書き出し ----
@@ -1165,5 +1177,17 @@ column_field = \"abc\"
         let long: Vec<String> = (0..20).map(|i| format!("column_{i}")).collect();
         assert!(toml_names(&long).starts_with("[\n    \"column_0\",\n"));
         assert_eq!(toml_string("a\u{7f}\"\n"), "\"a\\u007f\\\"\\n\"");
+    }
+}
+
+#[cfg(test)]
+mod toml_error_tests {
+    use super::parse_toml;
+
+    #[test]
+    fn error_is_one_line_with_position() {
+        let error = parse_toml("a = 1\n[display\nx = 2\n".as_bytes()).unwrap_err();
+        assert!(!error.contains('\n'), "{error}");
+        assert!(error.ends_with("(at line 2, column 9)"), "{error}");
     }
 }

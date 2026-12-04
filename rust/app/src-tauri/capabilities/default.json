@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "メインの窓で使う権限",
   "windows": ["main"],
-  "permissions": ["core:default", "dialog:default"]
+  "permissions": ["core:default", "core:window:allow-set-title", "dialog:default"]
 }

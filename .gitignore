@@ -13,5 +13,6 @@ csv_viewer.toml.broken
 csv_viewer_names.csv
 rust/target/
 rust/app/node_modules/
+rust/app/ui/node_modules/
 rust/app/dist/
 rust/app/src-tauri/gen/
