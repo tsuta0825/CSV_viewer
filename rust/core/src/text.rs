@@ -4,12 +4,29 @@ use crate::pyunicode::{DECIMAL_ZEROS, DIGIT_RANGES, SPACE};
 
 /// Python の str.isspace() と同じ。
 pub fn is_py_space(ch: char) -> bool {
+    if ch.is_ascii() {
+        return is_ascii_py_space(ch as u8);
+    }
     SPACE.contains(&ch)
+}
+
+/// ASCII の 1 文字が Python の空白か（タブ・改行など 0x09〜0x0d、0x1c〜0x1f、空白）。
+fn is_ascii_py_space(byte: u8) -> bool {
+    matches!(byte, 0x09..=0x0d | 0x1c..=0x20)
 }
 
 /// Python の str.strip() と同じ（Python の空白文字を前後から取る）。
 pub fn py_strip(text: &str) -> &str {
-    text.trim_matches(is_py_space)
+    let bytes = text.as_bytes();
+    match (bytes.first(), bytes.last()) {
+        // よくある「両端が空白でない ASCII」はそのまま（セルを比べるたびに呼ぶので速くしておく）
+        (Some(&first), Some(&last))
+            if first.is_ascii() && last.is_ascii() && !is_ascii_py_space(first) && !is_ascii_py_space(last) =>
+        {
+            text
+        }
+        _ => text.trim_matches(is_py_space),
+    }
 }
 
 /// 空欄か（空白だけも空欄）。Python 版の is_blank。
@@ -61,6 +78,16 @@ pub(crate) fn decimal_value(ch: char) -> Option<u32> {
 /// Python の float(text) と同じ結果（読めなければ None）。前後の空白は取ってから読む。
 pub fn py_float(text: &str) -> Option<f64> {
     let text = py_strip(text);
+    if text.is_ascii() {
+        // 書き換えが要らないので、文字列を作らずにそのまま読む
+        if text.is_empty() || text.bytes().any(|b| b == b'_' || b.is_ascii_whitespace()) {
+            return None;
+        }
+        return parse_python_float(text);
+    }
+    if !text.chars().all(|ch| ch.is_ascii() || decimal_value(ch).is_some()) {
+        return None; // 読めない文字があれば、文字列を作る前にやめる
+    }
     let mut ascii = String::with_capacity(text.len());
     for ch in text.chars() {
         if ch.is_ascii() {
@@ -81,8 +108,7 @@ pub fn py_float(text: &str) -> Option<f64> {
 /// ASCII の数値の文字列を読む（Python の float と同じ書き方だけを受け付ける）。
 fn parse_python_float(text: &str) -> Option<f64> {
     let body = text.strip_prefix(['+', '-']).unwrap_or(text);
-    let lower = body.to_ascii_lowercase();
-    if matches!(lower.as_str(), "inf" | "infinity" | "nan") {
+    if ["inf", "infinity", "nan"].iter().any(|word| body.eq_ignore_ascii_case(word)) {
         return text.parse::<f64>().ok();
     }
     // 数字・小数点・指数だけ（Rust の parse は Python と同じ書き方を受け付けるが、念のため形を確かめる）
@@ -125,8 +151,14 @@ fn parse_python_float(text: &str) -> Option<f64> {
 /// 数値として読めれば f64。'1,234' のような桁区切りも数値として扱う。Python 版の to_number。
 pub fn to_number(text: &str) -> Option<f64> {
     let stripped = py_strip(text);
-    let value: std::borrow::Cow<str> =
-        if stripped.contains(',') { stripped.replace(',', "").into() } else { stripped.into() };
+    if !stripped.contains(',') {
+        // 桁区切りがなければ文字列を作らない（_ は py_float が読めないものとする）
+        if !stripped.chars().any(is_py_digit) {
+            return None;
+        }
+        return py_float(stripped);
+    }
+    let value = stripped.replace(',', "");
     if value.is_empty() || value.contains('_') || !value.chars().any(is_py_digit) {
         return None;
     }
@@ -174,6 +206,55 @@ mod tests {
         assert_eq!(to_number(",,1"), Some(1.0));
         assert_eq!(to_number("1 2"), None);
         assert_eq!(to_number("٣"), Some(3.0)); // アラビア・インド数字
+    }
+
+    /// 速くする前の to_number（文字列を作り直して読む）。速くした今のものと結果が同じかを確かめる。
+    fn to_number_before(text: &str) -> Option<f64> {
+        let stripped = text.trim_matches(|ch| SPACE.contains(&ch));
+        let value = stripped.replace(',', "");
+        if value.is_empty() || value.contains('_') || !value.chars().any(is_py_digit) {
+            return None;
+        }
+        let value = value.trim_matches(|ch| SPACE.contains(&ch));
+        let mut ascii = String::new();
+        for ch in value.chars() {
+            if ch.is_ascii() {
+                ascii.push(ch);
+            } else if let Some(digit) = decimal_value(ch) {
+                ascii.push(char::from(b'0' + digit as u8));
+            } else {
+                return None;
+            }
+        }
+        if ascii.is_empty() || ascii.bytes().any(|b| b.is_ascii_whitespace()) {
+            return None;
+        }
+        parse_python_float(&ascii)
+    }
+
+    #[test]
+    fn fast_to_number_matches_the_plain_one() {
+        // 数値になりうる文字を組み合わせた文字列をたくさん作って比べる
+        let pieces = [
+            "", "0", "1", "9", "12", "01", ".", ",", "-", "+", "e", "E", "_", " ", "\t", "\u{b}", "\u{1c}", "\u{3000}",
+            "\u{a0}", "１", "５", "٣", "²", "inf", "INF", "nan", "Infinity", "x", "あ", "1e5", "1.5", ",,",
+        ];
+        let mut checked = 0;
+        for a in pieces {
+            for b in pieces {
+                for c in pieces {
+                    let text = format!("{a}{b}{c}");
+                    let (fast, plain) = (to_number(&text), to_number_before(&text));
+                    assert!(
+                        fast == plain || (fast.is_some_and(f64::is_nan) && plain.is_some_and(f64::is_nan)),
+                        "{text:?}: {fast:?} != {plain:?}"
+                    );
+                    assert_eq!(py_strip(&text), text.trim_matches(|ch| SPACE.contains(&ch)), "{text:?}");
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 30000);
     }
 
     #[test]

@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use crate::text::{is_blank, same_value, to_number};
+use crate::text::{is_blank, is_py_digit_str, same_value, to_number};
 
 /// 最初の何列を固定列にするか。
 pub const FIXED_COLUMN_COUNT: usize = 3;
@@ -110,11 +110,7 @@ pub trait Grid {
     /// 列 column の、行ごとの「すぐ上の行から値が変わったか」の印（1 なら変わった。先頭の行は 0）。
     /// 比べ方は same_value（'1,000' と '1000' は同じ）。
     fn changed_flags(&self, column: usize) -> Vec<u8> {
-        let mut flags = vec![0u8; self.row_count()];
-        for row in 1..self.row_count() {
-            flags[row] = values_differ(self.cell(row - 1, column), self.cell(row, column)) as u8;
-        }
-        flags
+        change_flags_of((0..self.row_count()).map(|row| self.cell(row, column)))
     }
 
     /// 2 行目以降のうち、上の行から値が変わった行の割合（0〜1）。
@@ -152,6 +148,35 @@ pub fn values_differ(above: &str, here: &str) -> bool {
     above != here && !same_value(here, above)
 }
 
+/// 上から順のセルについて、行ごとに values_differ(上のセル, そのセル) の印（先頭の行は 0）。
+/// 結果は values_differ を 1 行ずつ呼ぶのと同じ。数値として読んだ結果は次の行でも使い、
+/// 1 つのセルを 2 回読まない（same_value の近道も同じ順に使う）。
+pub fn change_flags_of<'a>(cells: impl Iterator<Item = &'a str>) -> Vec<u8> {
+    let mut flags = Vec::with_capacity(cells.size_hint().0);
+    let mut above: Option<&str> = None;
+    let mut above_number: Option<Option<f64>> = None; // 上のセルを読んだ結果（まだ読んでいなければ None）
+    for here in cells {
+        let mut here_number = None;
+        let differ = match above {
+            None => false, // 先頭の行
+            Some(above) if above == here => false,
+            Some(above) if is_py_digit_str(here) && is_py_digit_str(above) && !here.starts_with('0') && !above.starts_with('0') => true,
+            Some(above) => {
+                let number = to_number(here);
+                here_number = Some(number);
+                match number {
+                    None => true,
+                    Some(number) => *above_number.get_or_insert_with(|| to_number(above)) != Some(number),
+                }
+            }
+        };
+        flags.push(differ as u8);
+        above = Some(here);
+        above_number = here_number;
+    }
+    flags
+}
+
 impl Grid for Table {
     fn columns(&self) -> &[String] {
         &self.columns
@@ -163,6 +188,16 @@ impl Grid for Table {
 
     fn cell(&self, row: usize, column: usize) -> &str {
         Table::cell(self, row, column)
+    }
+
+    /// 既定のものと同じ結果。セルの位置を直接引く（行の位置の計算を省く）。
+    fn changed_flags(&self, column: usize) -> Vec<u8> {
+        let width = self.columns.len();
+        change_flags_of((0..self.row_count).map(|row| {
+            let index = row * width + column;
+            let start = if index == 0 { 0 } else { self.ends[index - 1] as usize };
+            &self.text[start..self.ends[index] as usize]
+        }))
     }
 }
 
@@ -312,6 +347,21 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn change_flags_match_values_differ_row_by_row() {
+        // 数値・桁区切り・0 始まり・全角・文字・空欄を混ぜた並びを、いろいろな順で比べる
+        let values = ["1", "1.0", "1,000", "1000", "01", "001", "２", "2", "", " ", "x", "1e3", "-0", "0", "inf", "1,0,0,0"];
+        for start in 0..values.len() {
+            for step in 1..values.len() {
+                let cells: Vec<&str> = (0..40).map(|i| values[(start + i * step) % values.len()]).collect();
+                let expected: Vec<u8> =
+                    (0..cells.len()).map(|r| (r > 0 && values_differ(cells[r - 1], cells[r])) as u8).collect();
+                assert_eq!(change_flags_of(cells.iter().copied()), expected, "{cells:?}");
+            }
+        }
+        assert!(change_flags_of(std::iter::empty()).is_empty());
+    }
 
     #[test]
     fn to_tsv_quotes_special_cells() {
