@@ -31,7 +31,7 @@ fn operator_value_count(op: &str) -> usize {
     OPERATORS.iter().find(|(o, _, _)| *o == op).map(|(_, _, n)| *n).unwrap_or(1)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Condition {
     pub column: String,
     pub op: String,
@@ -54,7 +54,7 @@ impl Condition {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ColorRule {
     pub name: String,
     /// "#rrggbb"

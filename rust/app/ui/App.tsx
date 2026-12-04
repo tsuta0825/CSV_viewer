@@ -21,9 +21,24 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ask, message, open } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { type Action, act, type ActResult, log, PATTERN_SUFFIX, type Snapshot, type Startup, type ThemeKey } from "./api";
+import {
+  type Action,
+  act,
+  type ActResult,
+  changeRates,
+  dialogData,
+  type DialogData,
+  log,
+  PATTERN_SUFFIX,
+  type RateRow,
+  type Snapshot,
+  type Startup,
+  type ThemeKey,
+} from "./api";
 import { runBench } from "./bench";
 import { ColorDialog, CombineProgress, ShortcutsDialog, TextPrompt } from "./dialogs";
+import { ColorRulesDialog, ColumnSetsDialog, ExcludeDialog, PriorityDialog } from "./editors";
+import { SettingsDialog } from "./settings";
 import { type Command, commandOf, commandOfMenu, menuKeyOf } from "./keys";
 import {
   ABSENT_COLORS,
@@ -173,6 +188,9 @@ function toRowSelection(sel: GridSelection): GridSelection {
   return { ...emptySelection(), rows };
 }
 
+type EditorKind = "columns" | "sets" | "exclude" | "rules" | "settings";
+type DialogKind = "saveSet" | "shortcuts" | "color" | EditorKind;
+
 interface Tooltip {
   text: string;
   x: number;
@@ -190,7 +208,9 @@ export function App() {
   const [widths, setWidths] = useState<number[]>([]);
   const [selection, setSelection] = useState<GridSelection>(emptySelection);
   const [progress, setProgress] = useState({ done: 0, total: 0 });
-  const [dialog, setDialog] = useState<"saveSet" | "shortcuts" | "color" | null>(null);
+  const [dialog, setDialog] = useState<DialogKind | null>(null);
+  /** 編集のダイアログに渡す中身（開くときに Rust から取る） */
+  const [dialogInfo, setDialogInfo] = useState<{ data: DialogData; rates: RateRow[] } | null>(null);
   const [locationText, setLocationText] = useState("");
   const [tooltip, setTooltip] = useState<Tooltip | null>(null);
   const flash = useFlash();
@@ -405,6 +425,40 @@ export function App() {
     [run],
   );
 
+  // ---- 編集のダイアログ ----
+
+  const openEditor = useCallback(
+    async (kind: EditorKind) => {
+      await flushFilter();
+      document.body.style.cursor = "wait";
+      try {
+        const data = await dialogData(kind === "settings");
+        // 変化率の計算は初回だけ時間がかかる（Python 版と同じく、開く前に済ませる）
+        const rates = kind === "exclude" ? await changeRates() : [];
+        setDialogInfo({ data, rates });
+        setDialog(kind);
+      } catch (error) {
+        flash.flash(`開けませんでした: ${String(error)}`, 8000);
+      } finally {
+        document.body.style.cursor = "";
+      }
+    },
+    [flushFilter, flash.flash],
+  );
+
+  const closeEditor = useCallback(() => {
+    setDialog(null);
+    setDialogInfo(null);
+  }, []);
+
+  /** インポート／エクスポートで使ったフォルダを覚える（変わったときだけ）。 */
+  const rememberFolder = useCallback(
+    async (folder: string, before: string) => {
+      if (folder && folder !== before) await run({ kind: "setSetsFileFolder", folder });
+    },
+    [run],
+  );
+
   // ---- 働き（キー・メニュー・ツールバー） ----
 
   /** 今のセルの行（なければいちばん上に見えている行）。 */
@@ -467,9 +521,24 @@ export function App() {
         case "shortcuts":
           setDialog("shortcuts");
           break;
+        case "settings":
+          void openEditor("settings");
+          break;
+        case "editColumns":
+          if (s.table !== null) void openEditor("columns");
+          break;
+        case "manageSets":
+          void openEditor("sets");
+          break;
+        case "editExclude":
+          void openEditor("exclude");
+          break;
+        case "colorRules":
+          void openEditor("rules");
+          break;
       }
     },
-    [run, chooseFolder, changeFontSize],
+    [run, chooseFolder, changeFontSize, openEditor],
   );
 
   const menu = useCallback(
@@ -1004,6 +1073,70 @@ export function App() {
           onDone={(color) => {
             setDialog(null);
             if (color !== null) void run({ kind: "colorRows", rows: context.current.rows, color });
+          }}
+        />
+      )}
+      {dialog === "columns" && dialogInfo && (
+        <PriorityDialog
+          data={dialogInfo.data}
+          onDone={(names) => {
+            closeEditor();
+            if (names !== null) void run({ kind: "setPriority", names });
+          }}
+        />
+      )}
+      {dialog === "sets" && dialogInfo && (
+        <ColumnSetsDialog
+          data={dialogInfo.data}
+          onDone={(sets, folder) => {
+            const before = dialogInfo.data.setsFileFolder;
+            closeEditor();
+            void rememberFolder(folder, before).then(() => {
+              if (sets !== null) void run({ kind: "setColumnSets", sets });
+            });
+          }}
+        />
+      )}
+      {dialog === "exclude" && dialogInfo && (
+        <ExcludeDialog
+          data={dialogInfo.data}
+          rates={dialogInfo.rates}
+          onDone={(result) => {
+            const before = dialogInfo.data.setsFileFolder;
+            closeEditor();
+            if (result === null) return;
+            void rememberFolder(result.folder, before).then(() =>
+              run({ kind: "setExcludeSets", sets: result.sets, active: result.active }),
+            );
+          }}
+        />
+      )}
+      {dialog === "rules" && dialogInfo && (
+        <ColorRulesDialog
+          data={dialogInfo.data}
+          onDone={(rules) => {
+            closeEditor();
+            if (rules !== null) void run({ kind: "setColorRules", rules });
+          }}
+        />
+      )}
+      {dialog === "settings" && dialogInfo && startup && (
+        <SettingsDialog
+          data={dialogInfo.data}
+          fontSize={fontSize}
+          defaultFontSize={DEFAULT_FONT_SIZE}
+          minFontSize={startup.minFontSize}
+          maxFontSize={startup.maxFontSize}
+          theme={themeKey}
+          onDone={(result, folder) => {
+            const before = dialogInfo.data.setsFileFolder;
+            closeEditor();
+            void rememberFolder(folder, before).then(() => {
+              if (result === null) return;
+              changeFontSize(result.fontSize);
+              if (result.theme !== themeKey) void invoke("set_theme", { theme: result.theme });
+              void run({ kind: "applySettings", change: result.change });
+            });
           }}
         />
       )}

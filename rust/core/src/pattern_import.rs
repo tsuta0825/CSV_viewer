@@ -23,7 +23,7 @@ pub const DEFAULT_PATTERN_COLOR: &str = "#cfe3ff";
 pub const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
 
 /// 値で行の色を変える列。colors は (値, 色) の並び（値は value_key でそろえて比べる）。
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct SpecialColumn {
     pub column: String,
     pub colors: Vec<(String, String)>,
@@ -36,7 +36,8 @@ impl SpecialColumn {
 }
 
 /// 試験パターンをどこから読むか、どの列の時刻と比べるか、何色で塗るか。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PatternSettings {
     /// 空欄ならいちばん左のシート
     pub sheet: String,

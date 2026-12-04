@@ -50,6 +50,15 @@ export function Toolbar(props: ToolbarProps) {
       </button>
       <span className="sep" />
 
+      <button
+        type="button"
+        className="tool"
+        title="固定列の右に優先して並べる列を選ぶ"
+        disabled={s.table === null}
+        onClick={() => onCommand("editColumns")}
+      >
+        列の並び…
+      </button>
       <label className="caption">列セット:</label>
       <select
         className="combo set-combo"
@@ -115,9 +124,13 @@ export function Toolbar(props: ToolbarProps) {
         title="変化した行だけ・変化したセルの強調で比べない列（除外リスト）を選ぶ"
         value={String(s.excludeIndex)}
         onChange={(event) => {
+          event.target.blur();
+          if (event.target.value === "edit") {
+            onCommand("editExclude");
+            return;
+          }
           const index = Number(event.target.value);
           props.onExclude(index === 0 ? "" : s.excludeSets[index - 1].name);
-          event.target.blur();
         }}
       >
         <option value="0" title="固定列のほかは全列を比べる">
@@ -128,6 +141,8 @@ export function Toolbar(props: ToolbarProps) {
             {set.name}
           </option>
         ))}
+        <option disabled>──────────</option>
+        <option value="edit">除外リストを編集…</option>
       </select>
       <span className="sep" />
 

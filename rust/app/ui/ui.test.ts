@@ -1,6 +1,22 @@
 import { describe, expect, it } from "vitest";
 
 import { BASIC_COLORS, normalizeColor } from "./dialogs";
+import {
+  addHiddenColumn,
+  autoDetect,
+  auxColumnList,
+  auxFileNote,
+  columnLabel,
+  conflictText,
+  describeFilePattern,
+  describeRule,
+  matchesSearch,
+  moveItem,
+  newRule,
+  nextNumberedName,
+  showColumnName,
+  startPath,
+} from "./editing";
 import { commandOf, commandOfMenu, type KeyLike, menuKeyOf } from "./keys";
 import { estimateWidth, formatCount, headerHeight, needsTooltip, rowHeight, scaleWidths, textColorFor } from "./layout";
 import { FLAG_ABSENT, FLAG_CHANGED, TILE_COLUMNS, TILE_ROWS, type Tile, TileCache } from "./tiles";
@@ -45,6 +61,7 @@ describe("ショートカット", () => {
     expect(commandOf(key("1", "Digit1"))).toBe("set:0");
     expect(commandOf(key("9", "Digit9"))).toBe("set:8");
     expect(commandOf(key("0", "Digit0"))).toBe("setNone");
+    expect(commandOf(key(",", "Comma"))).toBe("settings");
   });
 
   it("Ctrl なしや Alt つき、Shift つきの違うキーは何もしない", () => {
@@ -61,6 +78,11 @@ describe("ショートカット", () => {
     expect(commandOfMenu("set_3")).toBe("set:3");
     expect(commandOfMenu("set_none")).toBe("setNone");
     expect(commandOfMenu("theme_dark")).toBeNull();
+    expect(commandOfMenu("settings")).toBe("settings");
+    expect(commandOfMenu("edit_columns")).toBe("editColumns");
+    expect(commandOfMenu("manage_sets")).toBe("manageSets");
+    expect(commandOfMenu("edit_exclude")).toBe("editExclude");
+    expect(commandOfMenu("color_rules")).toBe("colorRules");
   });
 });
 
@@ -206,5 +228,123 @@ describe("メニューの頭文字", () => {
     expect(alt("KeyX")).toBeNull();
     expect(alt("KeyF", { ctrlKey: true })).toBeNull();
     expect(alt("KeyF", { altKey: false })).toBeNull();
+  });
+});
+
+describe("ダイアログの決まり", () => {
+  const japanese = { score: "得点" };
+  const operators = [
+    { op: "equals", label: "と等しい", values: 1 },
+    { op: "empty", label: "が空欄", values: 0 },
+    { op: "between", label: "以上〜以下（数値）", values: 2 },
+  ];
+
+  it("列名は「列名（日本語名）」で、日本語名でも探せる", () => {
+    expect(columnLabel("score", japanese)).toBe("score（得点）");
+    expect(columnLabel("id", japanese)).toBe("id");
+    expect(matchesSearch("得", "score", japanese)).toBe(true);
+    expect(matchesSearch(" SCO ", "score", japanese)).toBe(true);
+    expect(matchesSearch("x", "score", japanese)).toBe(false);
+    expect(showColumnName(" a")).toBe('" a"');
+    expect(showColumnName("a")).toBe("a");
+  });
+
+  it("並べ替えは端で止まる", () => {
+    const items = ["a", "b", "c"];
+    expect(moveItem(items, 0, 1)).toEqual(["b", "a", "c"]);
+    expect(moveItem(items, 0, -1)).toBe(items);
+    expect(moveItem(items, 2, 1)).toBe(items);
+  });
+
+  it("新しい除外リストの名前は、ない番号を探す", () => {
+    expect(nextNumberedName([], "除外リスト")).toBe("除外リスト1");
+    const sets = [
+      { name: "除外リスト1", columns: [] },
+      { name: "除外リスト3", columns: [] },
+    ];
+    expect(nextNumberedName(sets, "除外リスト")).toBe("除外リスト4");
+    expect(nextNumberedName(sets.slice(0, 1), "除外リスト")).toBe("除外リスト2");
+  });
+
+  it("同じ名前があるときの文は 5 個まで並べる", () => {
+    expect(conflictText("列セット", ["a"])).toBe("同じ名前の列セットが 1 個あります: 「a」");
+    expect(conflictText("列セット", ["1", "2", "3", "4", "5", "6"])).toBe(
+      "同じ名前の列セットが 6 個あります: 「1」、「2」、「3」、「4」、「5」 ほか",
+    );
+  });
+
+  it("自動検出は基準以上の列を高い順にチェック付きで入れる", () => {
+    const rates = [
+      { name: "time", rate: 1 },
+      { name: "count", rate: 0.9 },
+      { name: "mode", rate: 0.2 },
+      { name: "time", rate: 0 }, // 同じ名前は最初の列
+      { name: "seq", rate: 0.95 },
+    ];
+    const result = autoDetect(rates, 90, [
+      { name: "count", checked: false },
+      { name: "memo", checked: true },
+    ]);
+    expect(result.added).toEqual(["time", "seq", "count"]);
+    expect(result.excluded).toEqual([
+      { name: "count", checked: true },
+      { name: "memo", checked: true },
+      { name: "time", checked: true },
+      { name: "seq", checked: true },
+    ]);
+    expect(autoDetect(rates, 90, result.excluded).added).toEqual([]);
+  });
+
+  it("色のルールの説明は Python 版と同じ", () => {
+    const rule = newRule([], ["id", "score"]);
+    expect(rule).toEqual({
+      name: "ルール1",
+      color: "#ffd54f",
+      conditions: [{ column: "id", op: "equals", value: "", value2: "" }],
+      enabled: true,
+    });
+    expect(describeRule({ ...rule, conditions: [] }, operators)).toBe("（条件なし）");
+    expect(
+      describeRule(
+        {
+          ...rule,
+          conditions: [
+            { column: "a", op: "equals", value: "1", value2: "" },
+            { column: "b", op: "empty", value: "", value2: "" },
+            { column: "c", op: "between", value: "1", value2: "5" },
+          ],
+        },
+        operators,
+      ),
+    ).toBe("a が 1 と等しい かつ b が空欄 かつ c が 1〜5");
+  });
+
+  it("ファイルを選ぶ最初の場所", () => {
+    expect(startPath("C:/data", true, "列セット.json")).toBe(String.raw`C:/data\列セット.json`);
+    expect(startPath("C:/data/", true)).toBe("C:/data/");
+    expect(startPath("C:/gone", false, "列セット.json")).toBe("列セット.json");
+    expect(startPath("", false)).toBeUndefined();
+  });
+
+  it("設定画面の説明", () => {
+    expect(describeFilePattern(" OC_#.csv ")).toBe("OC_数字.csv");
+    expect(auxFileNote("", null)).toBe("空欄のときは差し込みを使いません。");
+    expect(auxFileNote("ev_#.csv", null)).toContain("ev_数字.csv を番号の順につなげて");
+    expect(auxFileNote("ev.csv", null)).toBe("開いたフォルダの直下の ev.csv を使います（大文字小文字は区別しない）。");
+    expect(auxFileNote("a?.csv", "使えない文字")).toBe("使えない文字");
+  });
+
+  it("補助 CSV の列の一覧と、表示しない列の追加", () => {
+    const list = auxColumnList(["key", "a", "b"], ["b", "gone"]);
+    expect(list).toEqual([
+      { name: "key", shown: true, missing: false },
+      { name: "a", shown: true, missing: false },
+      { name: "b", shown: false, missing: false },
+      { name: "gone", shown: false, missing: true },
+    ]);
+    expect(auxColumnList(null, ["x"])).toEqual([{ name: "x", shown: false, missing: false }]);
+    expect(addHiddenColumn(list, "a")[1].shown).toBe(false);
+    expect(addHiddenColumn(list, "new").at(-1)).toEqual({ name: "new", shown: false, missing: false });
+    expect(addHiddenColumn(list, "  ")).toBe(list);
   });
 });

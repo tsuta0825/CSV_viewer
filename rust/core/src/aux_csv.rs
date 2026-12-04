@@ -18,7 +18,8 @@ use crate::text::{casefold, is_blank, py_strip, to_number};
 
 pub const DEFAULT_ROW_PREFIX: &str = "補";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AuxSettings {
     pub file_name: String,
     /// メインのキー列名。空なら aux_key と同じ名前の列、なければ 1 列目

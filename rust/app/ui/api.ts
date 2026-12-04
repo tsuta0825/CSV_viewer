@@ -124,7 +124,12 @@ export type Action =
   | { kind: "cancelCombine" }
   | { kind: "importTestPattern"; path: string; remember: boolean }
   | { kind: "clearTestPattern" }
-  | { kind: "reloadSettingsFile" };
+  | { kind: "reloadSettingsFile" }
+  | { kind: "setColumnSets"; sets: ColumnSet[] }
+  | { kind: "setExcludeSets"; sets: ColumnSet[]; active: string }
+  | { kind: "setColorRules"; rules: ColorRule[] }
+  | { kind: "applySettings"; change: SettingsChange }
+  | { kind: "setSetsFileFolder"; folder: string };
 
 export interface ActResult {
   snapshot: Snapshot;
@@ -138,3 +143,129 @@ export const log = (text: string) => void invoke("log", { message: text });
 
 /** 試験パターンのファイルの拡張子（Python 版の PATTERN_SUFFIX）。 */
 export const PATTERN_SUFFIX = ".xlsm";
+
+// ---- ダイアログ ----
+
+export interface ColumnSet {
+  name: string;
+  columns: string[];
+}
+
+export interface Condition {
+  column: string;
+  op: string;
+  value: string;
+  value2: string;
+}
+
+export interface ColorRule {
+  name: string;
+  /** "#rrggbb" */
+  color: string;
+  conditions: Condition[];
+  enabled: boolean;
+}
+
+export interface Operator {
+  op: string;
+  label: string;
+  /** 値の数（0・1・2） */
+  values: number;
+}
+
+export interface CSourceSpec {
+  structType: string;
+  arrayName: string;
+  columnField: number;
+  japaneseField: number;
+}
+
+export interface AuxSettings {
+  fileName: string;
+  mainKey: string;
+  auxKey: string;
+  headerPrefix: string;
+  rowPrefix: string;
+  hiddenColumns: string[];
+}
+
+export interface SpecialColumn {
+  column: string;
+  /** [値, 色] の並び */
+  colors: [string, string][];
+}
+
+export interface PatternSettings {
+  sheet: string;
+  timeCell: string;
+  columnCell: string;
+  timeColumn: string;
+  color: string;
+  special: SpecialColumn[];
+}
+
+/** 列名と日本語名。 */
+export type Entry = [string, string];
+
+export interface DialogData {
+  columns: string[];
+  fixedCount: number;
+  fileName: string;
+  japanese: Record<string, string>;
+  hasNames: boolean;
+  priority: string[];
+  columnSets: ColumnSet[];
+  excludeSets: ColumnSet[];
+  activeExcludeSet: string;
+  colorRules: ColorRule[];
+  operators: Operator[];
+  setsFileFolder: string;
+  lastFolder: string;
+  cSourceFile: string;
+  cSourceSpec: CSourceSpec;
+  names: Entry[];
+  filePattern: string;
+  aux: AuxSettings;
+  pattern: PatternSettings;
+  auxColumns: string[] | null;
+}
+
+export interface SettingsChange {
+  cSourceFile: string;
+  cSourceSpec: CSourceSpec;
+  names: Entry[];
+  filePattern: string;
+  aux: AuxSettings;
+  pattern: PatternSettings;
+}
+
+export interface RateRow {
+  index: number;
+  name: string;
+  rate: number;
+}
+
+export interface LoadedNames {
+  entries: Entry[];
+  added: number;
+  changed: number;
+  removed: number;
+}
+
+export type SetsKind = "column" | "exclude";
+
+export const dialogData = (settings: boolean) => invoke<DialogData>("dialog_data", { settings });
+export const changeRates = () => invoke<RateRow[]>("change_rates");
+export const importSets = (path: string, kind: SetsKind, existing: ColumnSet[]) =>
+  invoke<{ sets: ColumnSet[]; conflicts: string[] }>("import_sets", { path, kind, existing });
+export const mergeImportedSets = (existing: ColumnSet[], incoming: ColumnSet[], overwrite: boolean) =>
+  invoke<ColumnSet[]>("merge_imported_sets", { existing, incoming, overwrite });
+export const exportSets = (path: string, kind: SetsKind, sets: ColumnSet[]) =>
+  invoke<void>("export_sets", { path, kind, sets });
+export const loadCNames = (path: string, spec: CSourceSpec, old: Entry[]) =>
+  invoke<LoadedNames>("load_c_names", { path, spec, old });
+export const importNames = (path: string, old: Entry[]) => invoke<LoadedNames>("import_names", { path, old });
+export const exportNames = (path: string, entries: Entry[]) => invoke<void>("export_names", { path, entries });
+export const checkInput = (kind: "filePattern" | "auxFileName" | "cell", text: string) =>
+  invoke<string | null>("check_input", { kind, text });
+export const isDir = (path: string) => invoke<boolean>("is_dir", { path });

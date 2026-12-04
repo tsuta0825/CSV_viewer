@@ -23,7 +23,8 @@ pub const DEFAULT_COLUMN_FIELD: usize = 8; // 1 始まり
 pub const DEFAULT_JAPANESE_FIELD: usize = 9;
 
 /// C のソースのどこから名前を拾うか。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CSourceSpec {
     pub struct_type: String,
     pub array_name: String,

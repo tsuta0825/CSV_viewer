@@ -6,6 +6,7 @@
 
 mod combine;
 mod commands;
+mod dialogs;
 mod menu;
 mod window;
 
@@ -89,6 +90,16 @@ fn main() {
             commands::log,
             commands::quit,
             commands::open_menu,
+            dialogs::dialog_data,
+            dialogs::change_rates,
+            dialogs::import_sets,
+            dialogs::merge_imported_sets,
+            dialogs::export_sets,
+            dialogs::load_c_names,
+            dialogs::import_names,
+            dialogs::export_names,
+            dialogs::check_input,
+            dialogs::is_dir,
         ])
         .run(tauri::generate_context!())
         .expect("起動できませんでした");

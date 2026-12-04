@@ -24,6 +24,7 @@ const THEMES: [(Theme, &str, &str); 3] = [
 pub struct MenuHandles {
     themes: Vec<(Theme, CheckMenuItem<Wry>)>,
     reload: MenuItem<Wry>,
+    columns: MenuItem<Wry>,
     change_filter: CheckMenuItem<Wry>,
     change_highlight: CheckMenuItem<Wry>,
     aux: CheckMenuItem<Wry>,
@@ -75,6 +76,7 @@ pub fn build(app: &AppHandle, theme: Theme) -> tauri::Result<MenuHandles> {
             &item("focus_filter", "列名フィルタ\tCtrl+F")?,
             &change_filter,
             &change_highlight,
+            &item("edit_exclude", "除外リストの編集…")?,
             &aux,
             &combined,
             &separator()?,
@@ -86,13 +88,20 @@ pub fn build(app: &AppHandle, theme: Theme) -> tauri::Result<MenuHandles> {
         ],
     )?;
 
+    let columns = item("edit_columns", "列の並び…")?;
     let only_priority = check("only_priority", "列セットの列だけ\tCtrl+E")?;
     let set_menu = Submenu::with_id(app, "column_sets", "列セット", true)?;
     let column = Submenu::with_items(
         app,
         "列(&C)",
         true,
-        &[&only_priority, &set_menu, &item("save_set", "今の並びを列セットに保存…")?],
+        &[
+            &columns,
+            &only_priority,
+            &set_menu,
+            &item("save_set", "今の並びを列セットに保存…")?,
+            &item("manage_sets", "列セットの管理…")?,
+        ],
     )?;
 
     let clear_colors = item("clear_colors", "このタブの手動の色をすべて外す")?;
@@ -101,14 +110,24 @@ pub fn build(app: &AppHandle, theme: Theme) -> tauri::Result<MenuHandles> {
         app,
         "行の色(&R)",
         true,
-        &[&clear_colors, &separator()?, &item("import_pattern", "試験パターン取り込み…")?, &clear_pattern],
+        &[
+            &item("color_rules", "色のルール…")?,
+            &clear_colors,
+            &separator()?,
+            &item("import_pattern", "試験パターン取り込み…")?, &clear_pattern,
+        ],
     )?;
 
     let settings = Submenu::with_items(
         app,
         "設定(&S)",
         true,
-        &[&item("open_settings_file", "設定ファイルを開く")?, &item("reload_settings_file", "設定ファイルを読み直す")?],
+        &[
+            &item("settings", "設定…\tCtrl+,")?,
+            &separator()?,
+            &item("open_settings_file", "設定ファイルを開く")?,
+            &item("reload_settings_file", "設定ファイルを読み直す")?,
+        ],
     )?;
 
     let help = Submenu::with_items(app, "ヘルプ(&H)", true, &[&item("shortcuts", "操作とショートカットの一覧\tF1")?])?;
@@ -118,6 +137,7 @@ pub fn build(app: &AppHandle, theme: Theme) -> tauri::Result<MenuHandles> {
     Ok(MenuHandles {
         themes,
         reload,
+        columns,
         change_filter,
         change_highlight,
         aux,
@@ -136,6 +156,7 @@ pub fn sync(app: &AppHandle, snapshot: &Snapshot) {
     let mut guard = state.menu.lock().unwrap();
     let Some(handles) = guard.as_mut() else { return };
     let _ = handles.reload.set_enabled(snapshot.folder.is_some());
+    let _ = handles.columns.set_enabled(snapshot.table.is_some());
     let _ = handles.change_filter.set_checked(snapshot.change_filter);
     let _ = handles.change_highlight.set_checked(snapshot.change_highlight);
     let _ = handles.aux.set_checked(snapshot.aux_on);

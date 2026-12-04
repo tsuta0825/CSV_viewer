@@ -11,13 +11,14 @@ use serde::Serialize;
 
 use crate::aux_csv::{build_aux_view, load_aux, main_key_column, max_key, AuxSettings, AuxTable};
 use crate::coloring::ColorRule;
-use crate::column_names::{ColumnNames, Entry};
+use crate::column_names::{CSourceSpec, ColumnNames, Entry};
 use crate::column_sets::{find_by_name, matching_set, ColumnSet, MAX_SHORTCUT_SETS};
 use crate::combined::CombinedTable;
-use crate::loader::{delimiter_name, describe_file_pattern, discover_files, format_count, load_csv, CsvFileEntry, LoadResult};
-use crate::pattern_import::{load_pattern, pattern_rows, seconds_of_text, ImportedPattern, PatternSettings};
+use crate::loader::{delimiter_name, describe_file_pattern, DEFAULT_FILE_PATTERN, discover_files, format_count, load_csv, CsvFileEntry, LoadResult};
+use crate::pattern_import::{load_pattern, pattern_rows, seconds_of_text, value_key_text, ImportedPattern, PatternSettings};
 use crate::settings::AppSettings;
 use crate::table::{duplicate_name_warning, show_column_name, Grid, FIXED_COLUMN_COUNT};
+use crate::text::py_strip;
 use crate::view::{ActiveAux, Data, Excluded, TableView};
 
 pub const APP_TITLE: &str = "CSVビュアー";
@@ -547,6 +548,8 @@ impl Session {
         if !priority.is_empty() {
             menu.push(MenuEntry::item("ctx_priority_none", "優先列をすべて解除"));
         }
+        menu.push(MenuEntry::Separator);
+        menu.push(MenuEntry::item("edit_columns", "列の並び…"));
         menu
     }
 
@@ -1167,6 +1170,53 @@ impl Session {
         }
     }
 
+    /// 設定画面の OK。変わったものだけ反映する（文字サイズとテーマは画面が別に変える）。
+    pub fn apply_settings_change(&mut self, change: SettingsChange) {
+        self.settings.set_c_source_file(py_strip(&change.c_source_file));
+        self.settings.set_c_source_spec(&change.c_source_spec);
+        if change.names.as_slice() != self.settings.column_names() {
+            self.set_column_names(change.names);
+        }
+        let pattern = py_strip(&change.file_pattern);
+        let pattern = if pattern.is_empty() { DEFAULT_FILE_PATTERN } else { pattern };
+        if pattern != self.settings.values().file_pattern {
+            self.set_file_pattern(pattern);
+        }
+        let mut aux = change.aux;
+        aux.file_name = py_strip(&aux.file_name).to_owned();
+        if aux != self.settings.values().aux {
+            self.set_aux_settings(&aux);
+        }
+        let mut pattern = change.pattern;
+        pattern.time_cell = py_strip(&pattern.time_cell).to_uppercase();
+        pattern.column_cell = py_strip(&pattern.column_cell).to_uppercase();
+        for special in &mut pattern.special {
+            // 値が空・同じ値の 2 つ目は捨てる
+            let mut seen = std::collections::HashSet::new();
+            special.colors.retain(|(value, _)| {
+                let key = value_key_text(value);
+                !key.is_empty() && seen.insert(key)
+            });
+        }
+        if pattern != self.settings.values().pattern {
+            self.set_pattern_settings(&pattern);
+        }
+    }
+
+    /// 今の表のファイル名（全部つなげて表示中は「全部 n ファイル」）。
+    pub fn current_file_name(&self) -> String {
+        if self.showing_combined() {
+            if let Some((table, _)) = &self.combined {
+                return format!("全部 {} ファイル", table.parts.len());
+            }
+        }
+        self.tabs
+            .get(self.tab_index)
+            .and_then(|t| t.entry.path.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
     // ---- 画面に渡す状態 ----
 
     fn status(&self, view: &TableView) -> String {
@@ -1397,6 +1447,18 @@ pub struct SetItem {
     pub key: String,
     pub tip: String,
     pub checked: bool,
+}
+
+/// 設定画面で決めたもの（文字サイズとテーマを除く）。
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsChange {
+    pub c_source_file: String,
+    pub c_source_spec: CSourceSpec,
+    pub names: Vec<Entry>,
+    pub file_pattern: String,
+    pub aux: AuxSettings,
+    pub pattern: PatternSettings,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1734,6 +1796,56 @@ mod tests {
         assert_eq!(s.settings.values().priority, ["score"]);
         assert_eq!(column_names(&s)[3], "score");
         assert!(s.snapshot().notices.iter().any(|n| n.text.contains("読み直しました")));
+    }
+
+    #[test]
+    fn settings_dialog_applies_only_what_changed() {
+        let dir = TempDir::new().unwrap();
+        let mut s = session(&dir);
+        s.open_folder(&folder(&dir));
+        let values = s.settings.values().clone();
+        let mut pattern = values.pattern.clone();
+        pattern.time_cell = " b3 ".into();
+        pattern.special = vec![crate::pattern_import::SpecialColumn {
+            column: "mode".into(),
+            colors: vec![
+                ("1".into(), "#ff0000".into()),
+                ("".into(), "#00ff00".into()),
+                ("1.0".into(), "#0000ff".into()),
+                ("2".into(), "#ffffff".into()),
+            ],
+        }];
+        s.apply_settings_change(SettingsChange {
+            c_source_file: "  C:/src/names.c ".into(),
+            c_source_spec: values.c_source_spec.clone(),
+            names: vec![("score".into(), "点数".into())],
+            file_pattern: "  ".into(), // 空欄は標準の形
+            aux: values.aux.clone(),
+            pattern,
+        });
+        let values = s.settings.values();
+        assert_eq!(values.c_source_file, "C:/src/names.c");
+        assert_eq!(values.file_pattern, "OC_#.csv");
+        assert_eq!(values.pattern.time_cell, "B3");
+        // 空の値と、value_key で同じになる 2 つ目は捨てる
+        let colors: Vec<&str> = values.pattern.special[0].colors.iter().map(|(v, _)| v.as_str()).collect();
+        assert_eq!(colors, ["1", "2"]);
+        assert_eq!(s.column_label("score"), "score（点数）");
+        assert_eq!(tab_labels(&mut s), ["1", "2", "10"]); // ファイル名の形は変わらないので読み直さない
+        assert_eq!(s.current_file_name(), "OC_1.csv");
+
+        let mut change = SettingsChange {
+            c_source_file: String::new(),
+            c_source_spec: s.settings.values().c_source_spec.clone(),
+            names: s.settings.column_names().to_vec(),
+            file_pattern: "LOG_#.csv".into(),
+            aux: s.settings.values().aux.clone(),
+            pattern: s.settings.values().pattern.clone(),
+        };
+        change.aux.file_name = " event.csv ".into();
+        s.apply_settings_change(change);
+        assert_eq!(s.settings.values().aux.file_name, "event.csv");
+        assert!(tab_labels(&mut s).is_empty()); // 新しい形で読み直した
     }
 
     fn combine(s: &mut Session) {
@@ -2181,14 +2293,19 @@ mod tests {
         let mut s = session(&dir);
         s.open_folder(&folder(&dir));
         s.set_column_names(vec![("score".into(), "得点".into())]);
-        assert_eq!(texts(&s.header_menu(0)), [("「id」は固定列です".to_string(), false)]);
-        assert_eq!(texts(&s.header_menu(4)), [("「score（得点）」を左へ優先表示".to_string(), true)]);
+        let order = ("列の並び…".to_string(), true);
+        assert_eq!(texts(&s.header_menu(0)), [("「id」は固定列です".to_string(), false), order.clone()]);
+        assert_eq!(texts(&s.header_menu(4)), [("「score（得点）」を左へ優先表示".to_string(), true), order.clone()]);
         s.toggle_priority(4);
         assert_eq!(s.settings.values().priority, ["score"]);
         assert_eq!(column_names(&s)[3], "score");
         assert_eq!(
             texts(&s.header_menu(3)),
-            [("「score（得点）」の優先表示を解除".to_string(), true), ("優先列をすべて解除".to_string(), true)]
+            [
+                ("「score（得点）」の優先表示を解除".to_string(), true),
+                ("優先列をすべて解除".to_string(), true),
+                order
+            ]
         );
         s.toggle_priority(3);
         assert!(s.settings.values().priority.is_empty());

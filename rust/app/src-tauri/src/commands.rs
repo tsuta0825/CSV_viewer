@@ -6,7 +6,9 @@
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
-use csv_viewer_core::session::{view_key, Session, SharedView, Snapshot};
+use csv_viewer_core::coloring::ColorRule;
+use csv_viewer_core::column_sets::ColumnSet;
+use csv_viewer_core::session::{view_key, Session, SettingsChange, SharedView, Snapshot};
 use csv_viewer_core::settings::{Theme, MAX_FONT_SIZE, MIN_FONT_SIZE};
 use csv_viewer_core::view::CellRange;
 use serde::{Deserialize, Serialize};
@@ -82,6 +84,13 @@ pub enum Action {
     ImportTestPattern { path: String, remember: bool },
     ClearTestPattern,
     ReloadSettingsFile,
+    // ---- ダイアログの OK ----
+    SetColumnSets { sets: Vec<ColumnSet> },
+    SetExcludeSets { sets: Vec<ColumnSet>, active: String },
+    SetColorRules { rules: Vec<ColorRule> },
+    ApplySettings { change: SettingsChange },
+    /// インポート／エクスポートで最後に使ったフォルダ
+    SetSetsFileFolder { folder: String },
 }
 
 #[derive(Serialize)]
@@ -132,6 +141,11 @@ fn apply(session: &mut Session, action: Action) -> Option<usize> {
         }
         Action::ClearTestPattern => session.clear_test_pattern(),
         Action::ReloadSettingsFile => session.reload_settings_file(),
+        Action::SetColumnSets { sets } => session.set_column_sets(&sets),
+        Action::SetExcludeSets { sets, active } => session.set_exclude_sets(&sets, &active),
+        Action::SetColorRules { rules } => session.set_color_rules(&rules),
+        Action::ApplySettings { change } => session.apply_settings_change(change),
+        Action::SetSetsFileFolder { folder } => session.settings.set_sets_file_folder(&folder),
     }
     None
 }

@@ -13,7 +13,7 @@ pub const EXPORT_FORMAT: &str = "csv_viewer.column_sets";
 pub const EXCLUDE_FORMAT: &str = "csv_viewer.exclude_sets";
 pub const EXPORT_VERSION: u32 = 1;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct ColumnSet {
     pub name: String,
     pub columns: Vec<String>,

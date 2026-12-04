@@ -299,3 +299,321 @@ body[data-theme="dark"] {
   inset: 0;
   opacity: 0;
 }
+
+/* ---- 編集のダイアログ ---- */
+.dialog {
+  max-width: 96vw;
+  max-height: 94vh;
+  box-sizing: border-box;
+}
+.row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.stretch {
+  flex: 1;
+  min-width: 0;
+}
+.dialog-label.error {
+  color: #d32f2f;
+}
+.edit.spin {
+  width: 64px;
+}
+.button.small {
+  min-width: 28px;
+  padding: 2px 6px;
+}
+.list {
+  overflow: auto;
+  min-height: 60px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  outline: none;
+}
+.list:focus-within {
+  border-color: var(--accent);
+}
+.list.disabled {
+  opacity: 0.5;
+}
+.list-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px;
+  white-space: pre;
+  cursor: default;
+  user-select: none;
+}
+.list.wrap .list-item {
+  white-space: pre-wrap;
+  padding: 4px 6px;
+}
+.list-item.selected {
+  background: var(--pressed);
+}
+.list:focus .list-item.selected {
+  background: var(--accent);
+  color: #ffffff;
+}
+.list-item.disabled {
+  color: var(--muted);
+}
+.list-item.italic {
+  font-style: italic;
+}
+.list-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chip {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  border: 1px solid #808080;
+}
+/* 左右の一覧（列の並び・除外リスト） */
+.pick-grid {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  grid-template-rows: auto auto 1fr auto;
+  gap: 4px 8px;
+}
+.exclude-grid {
+  grid-template-columns: 3fr auto 2fr;
+  grid-template-rows: auto auto 1fr auto auto auto;
+}
+.pick-grid .span-2 {
+  grid-row: span 2;
+}
+.pick-grid .middle {
+  display: flex;
+  align-items: center;
+}
+/* 変化率の表 */
+.rates .list-text {
+  display: grid;
+  grid-template-columns: 48px 1fr 1fr 64px;
+  gap: 8px;
+  overflow: visible;
+}
+.rates.no-names .list-text,
+.rates.no-names .list-header {
+  grid-template-columns: 48px 1fr 64px;
+}
+.list-header {
+  position: sticky;
+  top: 0;
+  display: grid;
+  grid-template-columns: 48px 1fr 1fr 64px;
+  gap: 8px;
+  padding: 3px 6px;
+  background: var(--bar);
+  border-bottom: 1px solid var(--line);
+  font-weight: bold;
+  z-index: 1;
+}
+.list-header .sort {
+  cursor: pointer;
+  white-space: nowrap;
+}
+.rates .number,
+.list-header .number {
+  text-align: right;
+}
+.rates .list-text span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 一覧と右のボタン（列セットの管理など） */
+.side-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 8px;
+}
+.side-body > .list,
+.side-body > .names-table {
+  flex: 1;
+}
+.side-buttons {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.side-buttons .gap {
+  height: 12px;
+}
+/* 色のルール */
+.rules-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 10px;
+}
+.rules-left {
+  flex: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.rules-left .list {
+  flex: 1;
+}
+.button-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+.button-grid .button {
+  min-width: 0;
+}
+.rule-editor {
+  flex: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  border: 1px solid var(--line);
+}
+.rule-editor:disabled {
+  opacity: 0.55;
+}
+.conditions {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.condition {
+  display: grid;
+  grid-template-columns: 3fr 2fr auto 120px auto auto;
+  align-items: center;
+  gap: 4px;
+}
+.condition .edit {
+  min-width: 0;
+}
+.color-sample {
+  display: inline-block;
+  min-width: 120px;
+  padding: 2px;
+  text-align: center;
+  border: 1px solid var(--line);
+}
+/* 名前と欄の 2 列（Qt の QFormLayout） */
+.form {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 6px 8px;
+}
+.form > label {
+  white-space: nowrap;
+}
+.form .span-form {
+  grid-column: 1 / -1;
+}
+.form .edit {
+  min-width: 0;
+}
+/* 設定画面のタブ */
+.tab-strip {
+  display: flex;
+  gap: 2px;
+  border-bottom: 1px solid var(--line);
+}
+.page-tab {
+  font: inherit;
+  color: inherit;
+  padding: 4px 12px;
+  border: 1px solid var(--line);
+  border-bottom: none;
+  border-top-left-radius: 4px;
+  border-top-right-radius: 4px;
+  background: var(--bar);
+}
+.page-tab.selected {
+  background: var(--bg);
+  font-weight: bold;
+  margin-bottom: -1px;
+  padding-bottom: 5px;
+}
+.page {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 2px;
+}
+.page > .column-page {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.names-table {
+  flex: 1;
+  min-height: 80px;
+  overflow: auto;
+  border: 1px solid var(--line);
+}
+.names-table.disabled {
+  opacity: 0.5;
+  pointer-events: none;
+}
+.names-table table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.names-table th {
+  position: sticky;
+  top: 0;
+  text-align: left;
+  padding: 3px 6px;
+  background: var(--bar);
+  border-bottom: 1px solid var(--line);
+}
+.names-table td {
+  padding: 1px 6px;
+  border-bottom: 1px solid var(--line);
+}
+.names-table tr.selected td {
+  background: var(--pressed);
+}
+.cell-edit {
+  width: 100%;
+  box-sizing: border-box;
+}
+.color-button {
+  min-width: 100px;
+}
+.special-list {
+  height: 110px;
+  flex: none;
+}
+.special-values {
+  height: 150px;
+  flex: none;
+}
+.aux-columns {
+  height: 120px;
+}
+.dialog:focus {
+  outline: none;
+}
+.pick-grid .row .button {
+  min-width: 0;
+}

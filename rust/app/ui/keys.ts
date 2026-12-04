@@ -17,6 +17,11 @@ export type Command =
   | "onlyPriority"
   | "setNone"
   | "shortcuts"
+  | "settings"
+  | "editColumns"
+  | "manageSets"
+  | "editExclude"
+  | "colorRules"
   /** 列セット（0 始まり） */
   | `set:${number}`;
 
@@ -64,6 +69,7 @@ export function commandOf(event: KeyLike): Command | null {
     KeyR: "aux",
     KeyG: "focusJump",
     KeyE: "onlyPriority",
+    Comma: "settings",
   };
   return letters[code] ?? null;
 }
@@ -99,6 +105,11 @@ export function commandOfMenu(id: string): Command | null {
     only_priority: "onlyPriority",
     set_none: "setNone",
     shortcuts: "shortcuts",
+    settings: "settings",
+    edit_columns: "editColumns",
+    manage_sets: "manageSets",
+    edit_exclude: "editExclude",
+    color_rules: "colorRules",
   };
   return table[id] ?? null;
 }

@@ -1,8 +1,22 @@
 // 画面の中に出す小さな窓（名前の入力・ショートカットの一覧・つなげている間の進み具合）。
+import type React from "react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
-/** 窓の枠。Esc で閉じる。 */
-function Dialog(props: { title: string; children: ReactNode; onClose: () => void; className?: string }) {
+/** 窓の枠。Esc で閉じる。width・height を渡すと、その大きさ（画面に入りきらなければ縮める）。 */
+export function Dialog(props: {
+  title: string;
+  children: ReactNode;
+  onClose: () => void;
+  className?: string;
+  width?: number;
+  height?: number;
+  onKeyDown?: (event: React.KeyboardEvent) => void;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  // 中の欄にフォーカスがなければ窓そのものに（Esc で閉じられるように）
+  useEffect(() => {
+    if (!box.current?.contains(document.activeElement)) box.current?.focus();
+  }, []);
   return (
     <div
       className="overlay"
@@ -10,10 +24,19 @@ function Dialog(props: { title: string; children: ReactNode; onClose: () => void
         if (event.key === "Escape") {
           event.stopPropagation();
           props.onClose();
+          return;
         }
+        props.onKeyDown?.(event);
       }}
     >
-      <div className={`dialog ${props.className ?? ""}`} role="dialog" aria-label={props.title}>
+      <div
+        ref={box}
+        tabIndex={-1}
+        className={`dialog ${props.className ?? ""}`}
+        role="dialog"
+        aria-label={props.title}
+        style={{ width: props.width, height: props.height }}
+      >
         <div className="dialog-title">{props.title}</div>
         {props.children}
       </div>
