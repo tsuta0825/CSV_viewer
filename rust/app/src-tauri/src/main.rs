@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use csv_viewer_core::table::to_tsv;
-use csv_viewer_core::{load_csv, Table};
+use csv_viewer_core::{load_csv, Grid, Table};
 use serde::Serialize;
 use tauri::State;
 use tauri_plugin_clipboard_manager::ClipboardExt;

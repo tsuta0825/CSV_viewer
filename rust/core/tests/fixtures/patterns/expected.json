@@ -1,0 +1,672 @@
+[
+ {
+  "file": "basic.xlsm",
+  "settings": {
+   "sheet": "",
+   "time_cell": "B12",
+   "column_cell": "D8",
+   "color": "#cfe3ff",
+   "special": []
+  },
+  "result": {
+   "columns": [
+    "speed",
+    "mode",
+    "12"
+   ],
+   "times": [
+    32480,
+    43200,
+    32482,
+    86399
+   ],
+   "warnings": [
+    "B16 の「メモ」は時刻として読めないので飛ばしました。"
+   ],
+   "values": {
+    "speed": [
+     [
+      32480,
+      "100"
+     ]
+    ],
+    "mode": [
+     [
+      32482,
+      "ON"
+     ]
+    ],
+    "12": [
+     [
+      86399,
+      "0"
+     ]
+    ]
+   },
+   "time_colors": [
+    [
+     32480,
+     "#cfe3ff"
+    ],
+    [
+     43200,
+     "#cfe3ff"
+    ],
+    [
+     32482,
+     "#cfe3ff"
+    ],
+    [
+     86399,
+     "#cfe3ff"
+    ]
+   ],
+   "summary": []
+  }
+ },
+ {
+  "file": "basic.xlsm",
+  "settings": {
+   "sheet": "なし",
+   "time_cell": "B12",
+   "column_cell": "D8",
+   "color": "#cfe3ff",
+   "special": []
+  },
+  "result": {
+   "error": "basic.xlsm にシート「なし」がありません（あるシート: 試験、表紙）。"
+  }
+ },
+ {
+  "file": "basic.xlsm",
+  "settings": {
+   "sheet": "",
+   "time_cell": "12B",
+   "column_cell": "D8",
+   "color": "#cfe3ff",
+   "special": []
+  },
+  "result": {
+   "error": "「12B」はセルの場所として読めません（例: B12）。"
+  }
+ },
+ {
+  "file": "moved.xlsm",
+  "settings": {
+   "sheet": "表紙",
+   "time_cell": "C5",
+   "column_cell": "E2",
+   "color": "#cfe3ff",
+   "special": []
+  },
+  "result": {
+   "columns": [
+    "speed",
+    "mode",
+    "12"
+   ],
+   "times": [
+    32480,
+    43200,
+    32482,
+    86399
+   ],
+   "warnings": [
+    "C9 の「メモ」は時刻として読めないので飛ばしました。"
+   ],
+   "values": {
+    "speed": [
+     [
+      32480,
+      "100"
+     ]
+    ],
+    "mode": [
+     [
+      32482,
+      "ON"
+     ]
+    ],
+    "12": [
+     [
+      86399,
+      "0"
+     ]
+    ]
+   },
+   "time_colors": [
+    [
+     32480,
+     "#cfe3ff"
+    ],
+    [
+     43200,
+     "#cfe3ff"
+    ],
+    [
+     32482,
+     "#cfe3ff"
+    ],
+    [
+     86399,
+     "#cfe3ff"
+    ]
+   ],
+   "summary": []
+  }
+ },
+ {
+  "file": "moved.xlsm",
+  "settings": {
+   "sheet": "表紙",
+   "time_cell": "B12",
+   "column_cell": "D8",
+   "color": "#cfe3ff",
+   "special": []
+  },
+  "result": {
+   "error": "moved.xlsm の D8 から右に列名がありません。"
+  }
+ },
+ {
+  "file": "moved.xlsm",
+  "settings": {
+   "sheet": "表紙",
+   "time_cell": "Z5",
+   "column_cell": "E2",
+   "color": "#cfe3ff",
+   "special": []
+  },
+  "result": {
+   "error": "moved.xlsm の Z5 から下に時刻がありません。"
+  }
+ },
+ {
+  "file": "special.xlsm",
+  "settings": {
+   "sheet": "",
+   "time_cell": "B12",
+   "column_cell": "D8",
+   "color": "#cccccc",
+   "special": [
+    {
+     "column": "mode",
+     "colors": [
+      [
+       "ON",
+       "#ff0000"
+      ],
+      [
+       "OFF",
+       "#888888"
+      ]
+     ]
+    },
+    {
+     "column": "judge",
+     "colors": [
+      [
+       "NG",
+       "#0000ff"
+      ],
+      [
+       "1",
+       "#00ff00"
+      ]
+     ]
+    },
+    {
+     "column": "when",
+     "colors": [
+      [
+       "12:00:00",
+       "#123123"
+      ],
+      [
+       "2026-12-01 09:00:00",
+       "#456456"
+      ]
+     ]
+    },
+    {
+     "column": "none",
+     "colors": [
+      [
+       "x",
+       "#000000"
+      ]
+     ]
+    }
+   ]
+  },
+  "result": {
+   "columns": [
+    "speed"
+   ],
+   "times": [
+    32480,
+    32481,
+    32482,
+    32483
+   ],
+   "warnings": [],
+   "values": {
+    "speed": [
+     [
+      32480,
+      "1"
+     ]
+    ],
+    "mode": [
+     [
+      32480,
+      "ON"
+     ],
+     [
+      32481,
+      "OFF"
+     ],
+     [
+      32482,
+      "???"
+     ]
+    ],
+    "judge": [
+     [
+      32480,
+      "NG"
+     ],
+     [
+      32482,
+      "1"
+     ]
+    ]
+   },
+   "time_colors": [
+    [
+     32480,
+     "#ff0000"
+    ],
+    [
+     32481,
+     "#888888"
+    ],
+    [
+     32482,
+     "#00ff00"
+    ],
+    [
+     32483,
+     "#cccccc"
+    ]
+   ],
+   "summary": [
+    "特殊な列 mode: ON 1 個・OFF 1 個・一覧にない値 1 個",
+    "特殊な列 judge: NG 1 個・1 1 個",
+    "特殊な列 when: 試験パターンにありません",
+    "特殊な列 none: 試験パターンにありません"
+   ]
+  }
+ },
+ {
+  "file": "edge.xlsm",
+  "settings": {
+   "sheet": "",
+   "time_cell": "B12",
+   "column_cell": "D8",
+   "color": "#cfe3ff",
+   "special": [
+    {
+     "column": "mode",
+     "colors": [
+      [
+       "ON",
+       "#ff0000"
+      ],
+      [
+       "OFF",
+       "#888888"
+      ]
+     ]
+    },
+    {
+     "column": "judge",
+     "colors": [
+      [
+       "NG",
+       "#0000ff"
+      ],
+      [
+       "1",
+       "#00ff00"
+      ]
+     ]
+    },
+    {
+     "column": "when",
+     "colors": [
+      [
+       "12:00:00",
+       "#123123"
+      ],
+      [
+       "2026-12-01 09:00:00",
+       "#456456"
+      ]
+     ]
+    },
+    {
+     "column": "none",
+     "colors": [
+      [
+       "x",
+       "#000000"
+      ]
+     ]
+    }
+   ]
+  },
+  "result": {
+   "columns": [
+    "speed",
+    "1.5",
+    "True",
+    "3",
+    "speed"
+   ],
+   "times": [
+    32480,
+    32482,
+    7384,
+    0,
+    0,
+    30600,
+    33330,
+    64800,
+    21600,
+    32482,
+    32482
+   ],
+   "warnings": [
+    "B17 の「True」は時刻として読めないので飛ばしました。",
+    "B18 の「x 9:1」は時刻として読めないので飛ばしました。"
+   ],
+   "values": {
+    "speed": [
+     [
+      32480,
+      "100000000000000000000"
+     ],
+     [
+      32482,
+      "0.1"
+     ]
+    ],
+    "mode": [
+     [
+      32480,
+      "ON"
+     ],
+     [
+      32482,
+      "1"
+     ]
+    ],
+    "when": [
+     [
+      32480,
+      "12:00:00"
+     ],
+     [
+      32482,
+      "2026-12-01 09:00:00"
+     ],
+     [
+      7384,
+      "1 day, 6:00:00"
+     ],
+     [
+      0,
+      "2026-12-01 09:00:00.250000"
+     ]
+    ],
+    "1.5": [
+     [
+      7384,
+      "-2.5"
+     ]
+    ],
+    "judge": [
+     [
+      7384,
+      "1"
+     ],
+     [
+      0,
+      "NG"
+     ]
+    ],
+    "True": [
+     [
+      0,
+      "FALSE"
+     ]
+    ],
+    "3": [
+     [
+      0,
+      "7"
+     ]
+    ]
+   },
+   "time_colors": [
+    [
+     32480,
+     "#ff0000"
+    ],
+    [
+     32482,
+     "#456456"
+    ],
+    [
+     7384,
+     "#00ff00"
+    ],
+    [
+     0,
+     "#0000ff"
+    ],
+    [
+     30600,
+     "#cfe3ff"
+    ],
+    [
+     33330,
+     "#cfe3ff"
+    ],
+    [
+     64800,
+     "#cfe3ff"
+    ],
+    [
+     21600,
+     "#cfe3ff"
+    ]
+   ],
+   "summary": [
+    "特殊な列 mode: ON 1 個・一覧にない値 1 個",
+    "特殊な列 judge: 1 1 個・NG 1 個",
+    "特殊な列 when: 12:00:00 1 個・2026-12-01 09:00:00 1 個・一覧にない値 2 個",
+    "特殊な列 none: 試験パターンにありません"
+   ]
+  }
+ },
+ {
+  "file": "edge.xlsm",
+  "settings": {
+   "sheet": "",
+   "time_cell": "B12",
+   "column_cell": "D8",
+   "color": "#cfe3ff",
+   "special": []
+  },
+  "result": {
+   "columns": [
+    "speed",
+    "1.5",
+    "True",
+    "3",
+    "mode",
+    "judge",
+    "when",
+    "speed"
+   ],
+   "times": [
+    32480,
+    32482,
+    7384,
+    0,
+    0,
+    30600,
+    33330,
+    64800,
+    21600,
+    32482,
+    32482
+   ],
+   "warnings": [
+    "B17 の「True」は時刻として読めないので飛ばしました。",
+    "B18 の「x 9:1」は時刻として読めないので飛ばしました。"
+   ],
+   "values": {
+    "speed": [
+     [
+      32480,
+      "100000000000000000000"
+     ],
+     [
+      32482,
+      "0.1"
+     ]
+    ],
+    "mode": [
+     [
+      32480,
+      "ON"
+     ],
+     [
+      32482,
+      "1"
+     ]
+    ],
+    "when": [
+     [
+      32480,
+      "12:00:00"
+     ],
+     [
+      32482,
+      "2026-12-01 09:00:00"
+     ],
+     [
+      7384,
+      "1 day, 6:00:00"
+     ],
+     [
+      0,
+      "2026-12-01 09:00:00.250000"
+     ]
+    ],
+    "1.5": [
+     [
+      7384,
+      "-2.5"
+     ]
+    ],
+    "judge": [
+     [
+      7384,
+      "1"
+     ],
+     [
+      0,
+      "NG"
+     ]
+    ],
+    "True": [
+     [
+      0,
+      "FALSE"
+     ]
+    ],
+    "3": [
+     [
+      0,
+      "7"
+     ]
+    ]
+   },
+   "time_colors": [
+    [
+     32480,
+     "#cfe3ff"
+    ],
+    [
+     32482,
+     "#cfe3ff"
+    ],
+    [
+     7384,
+     "#cfe3ff"
+    ],
+    [
+     0,
+     "#cfe3ff"
+    ],
+    [
+     30600,
+     "#cfe3ff"
+    ],
+    [
+     33330,
+     "#cfe3ff"
+    ],
+    [
+     64800,
+     "#cfe3ff"
+    ],
+    [
+     21600,
+     "#cfe3ff"
+    ]
+   ],
+   "summary": []
+  }
+ },
+ {
+  "file": "broken.xlsm",
+  "settings": {
+   "sheet": "",
+   "time_cell": "B12",
+   "column_cell": "D8",
+   "color": "#cfe3ff",
+   "special": []
+  },
+  "result": {
+   "error": "broken.xlsm を開けませんでした: File is not a zip file"
+  }
+ },
+ {
+  "file": "basic.xlsx",
+  "settings": {
+   "sheet": "",
+   "time_cell": "B12",
+   "column_cell": "D8",
+   "color": "#cfe3ff",
+   "special": []
+  },
+  "result": {
+   "error": "basic.xlsx は xlsm ではありません。"
+  }
+ }
+]

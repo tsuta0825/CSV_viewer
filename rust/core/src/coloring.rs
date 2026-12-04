@@ -3,7 +3,9 @@
 //! 1 つのルールは複数の条件を持ち、すべてを満たした行（AND）にルールの色をつける。
 //! ルールは上にあるものほど優先する。条件の列がないファイルでは、そのルールを使わない。
 
-use crate::table::{find_column, Table};
+use crate::table::{find_column, Grid};
+#[cfg(test)]
+use crate::table::Table;
 use crate::text::{casefold, is_blank, py_strip, to_number};
 
 /// (演算子, 表示名, 値の数)
@@ -123,7 +125,7 @@ impl Predicate {
         Some(Self::Number(index, test))
     }
 
-    fn test(&self, table: &Table, row: usize) -> bool {
+    fn test<G: Grid + ?Sized>(&self, table: &G, row: usize) -> bool {
         match self {
             Self::Empty(i) => is_blank(table.cell(row, *i)),
             Self::NotEmpty(i) => !is_blank(table.cell(row, *i)),
@@ -172,8 +174,8 @@ pub fn usable_rule_count(rules: &[ColorRule], columns: &[String]) -> usize {
 }
 
 /// 元の行番号ごとに、当てはまった一番上のルールの番号（rules の中の位置。なければ None）。
-pub fn evaluate_rules(table: &Table, rules: &[ColorRule]) -> Vec<Option<usize>> {
-    let compiled = compile_rules(rules, &table.columns);
+pub fn evaluate_rules<G: Grid + ?Sized>(table: &G, rules: &[ColorRule]) -> Vec<Option<usize>> {
+    let compiled = compile_rules(rules, table.columns());
     (0..table.row_count())
         .map(|row| {
             compiled

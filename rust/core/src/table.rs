@@ -57,23 +57,6 @@ impl Table {
         builder.finish(clean_header(&header, column_count))
     }
 
-    /// 2 行目以降のうち、上の行から値が変わった行の割合（0〜1）。
-    pub fn change_rate(&self, column: usize) -> f64 {
-        if self.row_count < 2 {
-            return 0.0;
-        }
-        let changed = self.changed_flags(column).iter().filter(|&&f| f != 0).count();
-        changed as f64 / (self.row_count - 1) as f64
-    }
-
-    /// 表示する行（元の行番号）をファイルの順のまま。change_columns を渡すと、その列のどれかが
-    /// 上の行から変わった行（と先頭の行）だけにする。
-    pub fn row_order(&self, change_columns: Option<&[usize]>) -> Vec<usize> {
-        let Some(columns) = change_columns else { return (0..self.row_count).collect() };
-        let flags: Vec<Vec<u8>> = columns.iter().map(|&c| self.changed_flags(c)).collect();
-        let mask = changed_rows(self.row_count, flags.iter().map(Vec::as_slice));
-        (0..self.row_count).filter(|&r| mask[r]).collect()
-    }
 
     pub fn column_count(&self) -> usize {
         self.columns.len()
@@ -89,17 +72,29 @@ impl Table {
         let start = if index == 0 { 0 } else { self.ends[index - 1] as usize };
         &self.text[start..end]
     }
+}
+
+/// 行と列でセルを引ける表（1 ファイルの Table と、全部つなげた CombinedTable）。
+/// 変化の計算などはこの上に書いてあるので、どちらの表でも同じ結果になる。
+pub trait Grid {
+    fn columns(&self) -> &[String];
+    fn row_count(&self) -> usize;
+    fn cell(&self, row: usize, column: usize) -> &str;
+
+    fn column_count(&self) -> usize {
+        self.columns().len()
+    }
 
     /// 列名 name の列番号（find_column と同じ決まり）。
-    pub fn column_index(&self, name: &str) -> Option<usize> {
-        find_column(&self.columns, name)
+    fn column_index(&self, name: &str) -> Option<usize> {
+        find_column(self.columns(), name)
     }
 
     /// 空欄以外の値がすべて数値として読める列なら true（空欄だけの列は false）。
-    pub fn is_numeric(&self, column: usize) -> bool {
+    fn is_numeric(&self, column: usize) -> bool {
         let mut seen: HashSet<&str> = HashSet::new();
         let mut any_value = false;
-        for row in 0..self.row_count {
+        for row in 0..self.row_count() {
             let cell = self.cell(row, column);
             if !seen.insert(cell) || is_blank(cell) {
                 continue;
@@ -114,21 +109,60 @@ impl Table {
 
     /// 列 column の、行ごとの「すぐ上の行から値が変わったか」の印（1 なら変わった。先頭の行は 0）。
     /// 比べ方は same_value（'1,000' と '1000' は同じ）。
-    pub fn changed_flags(&self, column: usize) -> Vec<u8> {
-        let mut flags = vec![0u8; self.row_count];
-        for row in 1..self.row_count {
-            let (above, here) = (self.cell(row - 1, column), self.cell(row, column));
-            flags[row] = (above != here && !same_value(here, above)) as u8;
+    fn changed_flags(&self, column: usize) -> Vec<u8> {
+        let mut flags = vec![0u8; self.row_count()];
+        for row in 1..self.row_count() {
+            flags[row] = values_differ(self.cell(row - 1, column), self.cell(row, column)) as u8;
         }
         flags
     }
 
+    /// 2 行目以降のうち、上の行から値が変わった行の割合（0〜1）。
+    fn change_rate(&self, column: usize) -> f64 {
+        if self.row_count() < 2 {
+            return 0.0;
+        }
+        let changed = self.changed_flags(column).iter().filter(|&&f| f != 0).count();
+        changed as f64 / (self.row_count() - 1) as f64
+    }
+
+    /// 表示する行（元の行番号）をファイルの順のまま。change_columns を渡すと、その列のどれかが
+    /// 上の行から変わった行（と先頭の行）だけにする。
+    fn row_order(&self, change_columns: Option<&[usize]>) -> Vec<usize> {
+        let Some(columns) = change_columns else { return (0..self.row_count()).collect() };
+        let flags: Vec<Vec<u8>> = columns.iter().map(|&c| self.changed_flags(c)).collect();
+        let mask = changed_rows(self.row_count(), flags.iter().map(Vec::as_slice));
+        (0..self.row_count()).filter(|&r| mask[r]).collect()
+    }
+
     /// 変化を比べる列（元の列番号）。固定列と、除外リストの列名の列は比べない。
-    pub fn compared_columns<'a>(&self, excluded: impl IntoIterator<Item = &'a str>) -> Vec<usize> {
-        let excluded = find_columns(&self.columns, excluded);
+    fn compared_columns<'a>(&self, excluded: impl IntoIterator<Item = &'a str>) -> Vec<usize>
+    where
+        Self: Sized,
+    {
+        let excluded = find_columns(self.columns(), excluded);
         (FIXED_COLUMN_COUNT.min(self.column_count())..self.column_count())
             .filter(|c| !excluded.contains(c))
             .collect()
+    }
+}
+
+/// 上の行の値 above から here に変わったか（same_value で同じなら変わっていない）。
+pub fn values_differ(above: &str, here: &str) -> bool {
+    above != here && !same_value(here, above)
+}
+
+impl Grid for Table {
+    fn columns(&self) -> &[String] {
+        &self.columns
+    }
+
+    fn row_count(&self) -> usize {
+        self.row_count
+    }
+
+    fn cell(&self, row: usize, column: usize) -> &str {
+        Table::cell(self, row, column)
     }
 }
 

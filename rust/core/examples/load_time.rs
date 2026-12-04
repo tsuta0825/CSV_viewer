@@ -1,6 +1,8 @@
 //! 読み込みの時間を測る: cargo run --release --example load_time -- <CSV>...
 use std::time::Instant;
 
+use csv_viewer_core::Grid;
+
 fn main() {
     for path in std::env::args().skip(1) {
         let start = Instant::now();

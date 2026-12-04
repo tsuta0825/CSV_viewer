@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use csv_viewer_core::table::{
-    clean_header, compute_column_order, duplicate_name_warning, find_column, show_column_name, Table,
+    clean_header, compute_column_order, duplicate_name_warning, find_column, show_column_name, Grid, Table,
 };
 use csv_viewer_core::text::{same_value, to_number};
 

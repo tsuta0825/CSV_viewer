@@ -45,7 +45,7 @@ pub fn is_py_digit_str(text: &str) -> bool {
 }
 
 /// float() が読む 10 進の数字なら、その値（全角数字なども）。
-fn decimal_value(ch: char) -> Option<u32> {
+pub(crate) fn decimal_value(ch: char) -> Option<u32> {
     if ch.is_ascii_digit() {
         return Some(ch as u32 - '0' as u32);
     }
@@ -218,4 +218,62 @@ pub fn casefold(text: &str) -> String {
         }
     }
     out
+}
+
+/// Python の repr(float) と同じ文字列（1.0、0.1、1e+16、1e-05、inf、nan）。
+pub fn py_repr_float(value: f64) -> String {
+    if value.is_nan() {
+        return "nan".into();
+    }
+    let sign = if value.is_sign_negative() { "-" } else { "" };
+    if value.is_infinite() {
+        return format!("{sign}inf");
+    }
+    // いちばん短く元の値に戻る数字の並びと、小数点の位置（0.d1d2... × 10^point）
+    let scientific = format!("{:e}", value.abs());
+    let (mantissa, exponent) = scientific.split_once('e').expect("{:e} には e がある");
+    let digits: String = mantissa.chars().filter(|&c| c != '.').collect();
+    let point = exponent.parse::<i32>().expect("指数") + 1;
+    if -4 < point && point <= 16 {
+        let body = if point <= 0 {
+            format!("0.{}{digits}", "0".repeat((-point) as usize))
+        } else if point as usize >= digits.len() {
+            format!("{digits}{}.0", "0".repeat(point as usize - digits.len()))
+        } else {
+            format!("{}.{}", &digits[..point as usize], &digits[point as usize..])
+        };
+        return format!("{sign}{body}");
+    }
+    let (first, rest) = digits.split_at(1);
+    let mantissa = if rest.is_empty() { first.to_owned() } else { format!("{first}.{rest}") };
+    let exponent = point - 1;
+    format!("{sign}{mantissa}e{}{:02}", if exponent < 0 { '-' } else { '+' }, exponent.abs())
+}
+
+#[cfg(test)]
+mod repr_tests {
+    use super::py_repr_float;
+
+    #[test]
+    fn repr_like_python() {
+        let cases = [
+            (0.0, "0.0"),
+            (-0.0, "-0.0"),
+            (1.0, "1.0"),
+            (0.5, "0.5"),
+            (0.1, "0.1"),
+            (1e16, "1e+16"),
+            (1234567890123456.0, "1234567890123456.0"),
+            (0.0001, "0.0001"),
+            (0.00001, "1e-05"),
+            (1.5e-7, "1.5e-07"),
+            (123.456, "123.456"),
+            (1e300, "1e+300"),
+            (-2.5e20, "-2.5e+20"),
+            (f64::INFINITY, "inf"),
+        ];
+        for (value, expected) in cases {
+            assert_eq!(py_repr_float(value), expected);
+        }
+    }
 }

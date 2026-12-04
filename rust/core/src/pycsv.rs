@@ -181,3 +181,27 @@ pub fn parse<S: Sink>(text: &str, delimiter: u8, sink: &mut S) {
         parser.sink.end_record(count);
     }
 }
+
+/// Python の csv.writer（カンマ区切り、QUOTE_MINIMAL、改行 \r\n）で 1 行を書いた文字列。
+/// カンマ・引用符・改行を含むフィールドだけを引用符で囲む。フィールドが空 1 つだけの行は "" と書く。
+pub fn write_row<S: AsRef<str>>(fields: &[S]) -> String {
+    let mut out = String::new();
+    if fields.len() == 1 && fields[0].as_ref().is_empty() {
+        out.push_str("\"\"");
+    }
+    for (i, field) in fields.iter().enumerate() {
+        let field = field.as_ref();
+        if i > 0 {
+            out.push(',');
+        }
+        if field.contains([',', '"', '\r', '\n']) {
+            out.push('"');
+            out.push_str(&field.replace('"', "\"\""));
+            out.push('"');
+        } else {
+            out.push_str(field);
+        }
+    }
+    out.push_str("\r\n");
+    out
+}
