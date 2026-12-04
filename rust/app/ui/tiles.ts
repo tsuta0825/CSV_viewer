@@ -7,13 +7,24 @@ export const TILE_COLUMNS = 64;
 export interface Tile {
   /** 行×列の順のセルの文字列 */
   cells: string[];
+  /** 行×列の順のセルの印（FLAG_ABSENT・FLAG_CHANGED） */
+  flags: number[];
   /** 列ごとの「数値の列か」 */
   numeric: boolean[];
   /** 行ごとの行番号の欄の文字 */
   rowLabels: string[];
   /** 行ごとの [背景色, 文字色]（色がなければ null） */
   rowColors: ([string, string] | null)[];
+  /** 行ごとの「補助 CSV の行か」 */
+  auxRows: boolean[];
+  /** 行ごとの行番号の欄のツールチップ（補助の行だけ） */
+  rowTooltips: (string | null)[];
 }
+
+/** その行にもともとない列のセル */
+export const FLAG_ABSENT = 1;
+/** 上の行から変化したセル */
+export const FLAG_CHANGED = 2;
 
 export interface Region {
   x: number;
@@ -26,6 +37,14 @@ export interface CellInfo {
   text: string;
   numeric: boolean;
   color: [string, string] | null;
+  absent: boolean;
+  changed: boolean;
+  aux: boolean;
+}
+
+export interface RowInfo {
+  label: string;
+  tooltip: string | null;
 }
 
 /** タイルを取ってくる関数（行, 行数, 列, 列数）。 */
@@ -42,6 +61,8 @@ export class TileCache {
     private readonly fetchTile: FetchTile,
     /** タイルが届いたら、その範囲を描き直してもらう。 */
     private readonly onLoaded: (region: Region) => void,
+    /** 同じ表の前の版（届くまではこちらの中身を出して、ちらつかせない） */
+    private previous: TileCache | null = null,
   ) {}
 
   private key(rowBlock: number, columnBlock: number): number {
@@ -55,12 +76,39 @@ export class TileCache {
     const tile = this.tiles.get(this.key(rowBlock, columnBlock));
     if (tile === undefined) {
       this.request(rowBlock, columnBlock);
-      return undefined;
+      return this.previous?.loadedCell(column, row);
     }
     const width = tile.numeric.length;
     const r = row - rowBlock * TILE_ROWS;
     const c = column - columnBlock * TILE_COLUMNS;
-    return { text: tile.cells[r * width + c], numeric: tile.numeric[c], color: tile.rowColors[r] };
+    const flags = tile.flags[r * width + c];
+    return {
+      text: tile.cells[r * width + c],
+      numeric: tile.numeric[c],
+      color: tile.rowColors[r],
+      absent: (flags & FLAG_ABSENT) !== 0,
+      changed: (flags & FLAG_CHANGED) !== 0,
+      aux: tile.auxRows[r],
+    };
+  }
+
+  /** 届いているセルだけ（取りに行かない）。 */
+  private loadedCell(column: number, row: number): CellInfo | undefined {
+    if (row >= this.rowCount || column >= this.columnCount) return undefined;
+    const tile = this.tiles.get(this.key(Math.floor(row / TILE_ROWS), Math.floor(column / TILE_COLUMNS)));
+    return tile === undefined ? undefined : this.cell(column, row);
+  }
+
+  /** 行番号の欄。まだ届いていなければ undefined（取りに行く）。 */
+  row(row: number): RowInfo | undefined {
+    const rowBlock = Math.floor(row / TILE_ROWS);
+    const tile = this.tiles.get(this.key(rowBlock, 0));
+    if (tile === undefined) {
+      this.request(rowBlock, 0);
+      return undefined;
+    }
+    const r = row - rowBlock * TILE_ROWS;
+    return { label: tile.rowLabels[r], tooltip: tile.rowTooltips[r] };
   }
 
   /** 見えている範囲と、その周り 1 タイル分を先に取っておく。 */
@@ -81,10 +129,10 @@ export class TileCache {
     }
   }
 
-  /** 表を閉じたら呼ぶ（届いたタイルを捨てる）。 */
+  /** 表を替えたら呼ぶ（もう取りに行かない。届いた分は、次の版が届くまでの代わりに使うことがある）。 */
   dispose(): void {
     this.disposed = true;
-    this.tiles.clear();
+    this.previous = null;
   }
 
   private request(rowBlock: number, columnBlock: number): void {
@@ -98,6 +146,7 @@ export class TileCache {
         this.pending.delete(key);
         if (this.disposed) return;
         this.tiles.set(key, tile);
+        if (this.pending.size === 0) this.previous = null; // 見えている辺りが届いたら前の版は要らない
         this.onLoaded({
           x: column,
           y: row,

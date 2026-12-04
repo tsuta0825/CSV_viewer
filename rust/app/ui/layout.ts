@@ -53,21 +53,27 @@ export function formatCount(n: number): string {
   return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 }
 
-export interface StatusSource {
-  fileName: string;
-  rowCount: number;
-  columnCount: number;
-  encoding: string;
-  delimiter: string;
+/** セルの文字がこれ以上長いか改行を含むと、ツールチップで全文を見せる（Python 版の _TOOLTIP_MIN_LENGTH）。 */
+export const TOOLTIP_MIN_LENGTH = 40;
+
+export function needsTooltip(text: string): boolean {
+  return [...text].length >= TOOLTIP_MIN_LENGTH || text.includes("\n");
 }
 
-/** ステータスバーの文（Python 版の _update_status）。 */
-export function statusText(s: StatusSource): string {
-  return [
-    s.fileName,
-    `${formatCount(s.rowCount)} 行`,
-    `${formatCount(s.columnCount)} 列`,
-    s.encoding,
-    `区切り: ${s.delimiter}`,
-  ].join("   |   ");
+/** 背景色の上で読みやすい文字色（Rust の coloring::text_color_for と同じ）。 */
+export function textColorFor(background: string): string {
+  const value = background.replace(/^#/, "");
+  const channel = (i: number) => Number.parseInt(value.slice(i, i + 2), 16);
+  const [r, g, b] = [channel(0), channel(2), channel(4)];
+  if ([r, g, b].some((c) => Number.isNaN(c)) || value.length < 6) return "#000000";
+  return 0.299 * r + 0.587 * g + 0.114 * b > 150 ? "#000000" : "#ffffff";
 }
+
+/** その行にもともとない列のセルの色（ライト・ダーク）。 */
+export const ABSENT_COLORS = ["#d9d9d9", "#3c3c3c"] as const;
+/** 補助の行の色（ライト・ダーク）。 */
+export const AUX_ROW_COLORS = ["#fff6d5", "#4a4226"] as const;
+/** 上の行から変化したセルの枠と下線の色（ライト・ダーク）。 */
+export const CHANGED_COLORS = ["#d32f2f", "#ff6b6b"] as const;
+/** 色を選ぶ画面で最初に出す色（Python 版の DEFAULT_RULE_COLOR）。 */
+export const DEFAULT_ROW_COLOR = "#ffd54f";

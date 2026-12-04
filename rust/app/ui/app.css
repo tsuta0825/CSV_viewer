@@ -58,3 +58,244 @@ body[data-theme="dark"] {
   opacity: 0.7;
   line-height: 1.6;
 }
+body {
+  --accent: #1f63c6;
+  --button: #fdfdfd;
+  --button-hover: #e8f0fb;
+  --pressed: #cfe0f7;
+  --muted: #777777;
+}
+body[data-theme="dark"] {
+  --accent: #2f74e0;
+  --button: #333333;
+  --button-hover: #3d4a5c;
+  --pressed: #2c4a75;
+  --muted: #9a9a9a;
+}
+
+/* ---- ツールバー ---- */
+.toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 3px 4px;
+  background: var(--bar);
+  border-bottom: 1px solid var(--line);
+}
+.toolbar .sep {
+  width: 1px;
+  align-self: stretch;
+  margin: 2px 4px;
+  background: var(--line);
+}
+.toolbar .caption {
+  margin-left: 4px;
+  white-space: nowrap;
+}
+.tool,
+.button {
+  font: inherit;
+  color: inherit;
+  padding: 3px 8px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  white-space: nowrap;
+}
+.tool:hover:not(:disabled),
+.button:hover:not(:disabled) {
+  background: var(--button-hover);
+  border-color: var(--line);
+}
+.tool.on {
+  background: var(--pressed);
+  border-color: var(--accent);
+}
+.tool:disabled,
+.button:disabled {
+  opacity: 0.45;
+}
+.button {
+  min-width: 80px;
+  border-color: var(--line);
+  background: var(--button);
+}
+.button.default {
+  border-color: var(--accent);
+}
+.combo,
+.edit {
+  font: inherit;
+  color: inherit;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  padding: 2px 4px;
+}
+.set-combo {
+  min-width: 200px;
+}
+.exclude-combo {
+  min-width: 160px;
+}
+.edit.filter {
+  width: 220px;
+}
+.edit.jump {
+  width: 70px;
+}
+
+/* ---- タブ（選んでいるタブは Python 版と同じ青） ---- */
+.tabs {
+  display: flex;
+  gap: 1px;
+  margin: 4px 4px 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--line);
+}
+.tab {
+  font: inherit;
+  color: inherit;
+  padding: 4px 12px;
+  border: 1px solid var(--line);
+  border-bottom: none;
+  border-top-left-radius: 4px;
+  border-top-right-radius: 4px;
+  background: var(--bar);
+  white-space: nowrap;
+}
+.tab:hover:not(.selected) {
+  background: var(--button-hover);
+}
+.tab.selected {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+  font-weight: bold;
+}
+
+/* ---- ステータスバー ---- */
+.status {
+  display: flex;
+  gap: 16px;
+}
+.status-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.location {
+  flex-shrink: 0;
+}
+
+/* ---- ツールチップ ---- */
+.tooltip {
+  position: absolute;
+  z-index: 10;
+  max-width: 600px;
+  padding: 3px 6px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  pointer-events: none;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+}
+
+/* ---- 小さな窓 ---- */
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.25);
+}
+.dialog {
+  min-width: 360px;
+  max-width: 80vw;
+  max-height: 85vh;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+}
+.dialog-title {
+  font-weight: bold;
+}
+.dialog-label {
+  white-space: pre-wrap;
+}
+.dialog progress {
+  width: 100%;
+}
+.buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+.shortcut-list {
+  overflow-y: auto;
+}
+.shortcut-list h4 {
+  margin: 8px 0 2px 0;
+}
+.shortcut-list table {
+  border-spacing: 0;
+}
+.shortcut-list td {
+  padding: 2px;
+}
+.shortcut-list td.key {
+  padding-right: 16px;
+  font-weight: bold;
+  white-space: nowrap;
+}
+
+/* ---- 色を選ぶ ---- */
+.swatches {
+  display: grid;
+  grid-template-columns: repeat(8, 28px);
+  gap: 4px;
+}
+.swatch {
+  width: 28px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid #808080;
+  border-radius: 2px;
+}
+.swatch.selected {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.swatch.preview {
+  display: inline-block;
+  width: 40px;
+}
+.color-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.color-text {
+  width: 80px;
+}
+.other-color {
+  position: relative;
+  overflow: hidden;
+}
+.other-color input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+}

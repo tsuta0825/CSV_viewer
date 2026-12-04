@@ -9,7 +9,7 @@ use crate::AppState;
 
 /// 保存した位置と大きさに戻す。どの画面にも入らない位置なら、初期の大きさのまま。
 pub fn restore<R: Runtime>(window: &WebviewWindow<R>, state: &AppState) {
-    let Some(geometry) = state.settings.lock().unwrap().values().window else {
+    let Some(geometry) = state.session.lock().unwrap().settings.values().window else {
         return;
     };
     let scale = window.scale_factor().unwrap_or(1.0);
@@ -64,7 +64,7 @@ pub fn save_geometry<R: Runtime>(app: &AppHandle<R>) {
     let maximized = window.is_maximized().unwrap_or(false);
     let normal = normal_geometry(&window).or(*state.normal_geometry.lock().unwrap());
     if let Some(geometry) = normal {
-        state.settings.lock().unwrap().set_window(Some(WindowGeometry { maximized, ..geometry }));
+        state.session.lock().unwrap().settings.set_window(Some(WindowGeometry { maximized, ..geometry }));
     }
 }
 
@@ -87,4 +87,35 @@ pub fn apply_theme<R: Runtime>(window: &WebviewWindow<R>, theme: Theme) {
         Theme::Light => Some(tauri::Theme::Light),
         Theme::Dark => Some(tauri::Theme::Dark),
     });
+}
+
+/// 設定ファイルが外で変わっていたら、どちらを使うか聞く（読み直すなら true）。どの糸からでも呼べる。
+pub fn conflict_asker<R: Runtime>(window: &WebviewWindow<R>) -> Box<dyn FnMut() -> bool + Send> {
+    let hwnd = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+    Box::new(move || ask_conflict(hwnd))
+}
+
+#[cfg(windows)]
+fn ask_conflict(hwnd: isize) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONQUESTION, MB_YESNO};
+    let file_name = csv_viewer_core::settings::default_settings_path()
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let text = format!(
+        "設定ファイル {file_name} が、アプリの外で変更されています。
+どちらを使いますか？
+
+         はい: 読み直す（手で直した内容を使う）
+いいえ: 上書きする（アプリの内容で保存する）"
+    );
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let (text, title) = (wide(&text), wide("設定ファイル"));
+    // SAFETY: 0 で終わる UTF-16 の文字列を渡し、返るまで持っておく。
+    unsafe { MessageBoxW(hwnd as _, text.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONQUESTION) == IDYES }
+}
+
+#[cfg(not(windows))]
+fn ask_conflict(_hwnd: isize) -> bool {
+    false
 }

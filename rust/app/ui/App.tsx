@@ -1,75 +1,62 @@
-// CSV ビューア（Rust 版）の画面。今は CSV を 1 つ開いて見る（フォルダとタブはこのあと足す）。
+// CSV ビューア（Rust 版）の画面。状態は Rust の Session が持ち、画面は Snapshot を写して出す。
 import {
   CompactSelection,
   DataEditor,
   type DataEditorRef,
+  type DrawCellCallback,
   type DrawHeaderCallback,
   type GridCell,
   GridCellKind,
   type GridColumn,
+  type GridMouseEventArgs,
   type GridSelection,
   type Item,
+  type Rectangle,
   type Theme,
 } from "@glideapps/glide-data-grid";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { message, open } from "@tauri-apps/plugin-dialog";
+import { ask, message, open } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { type Action, act, type ActResult, log, PATTERN_SUFFIX, type Snapshot, type Startup, type ThemeKey } from "./api";
 import { runBench } from "./bench";
-import { type Action, actionOf, menuKeyOf } from "./keys";
+import { ColorDialog, CombineProgress, ShortcutsDialog, TextPrompt } from "./dialogs";
+import { type Command, commandOf, commandOfMenu, menuKeyOf } from "./keys";
 import {
+  ABSENT_COLORS,
+  AUX_ROW_COLORS,
+  CHANGED_COLORS,
   clampFontSize,
   DEFAULT_FONT_SIZE,
+  DEFAULT_ROW_COLOR,
   estimateWidth,
   FONT_FAMILY,
   fontPx,
   headerHeight,
+  needsTooltip,
   rowHeight,
   scaleWidths,
-  statusText,
+  textColorFor,
 } from "./layout";
 import { type Tile, TileCache } from "./tiles";
+import { TabBar, Toolbar } from "./Toolbar";
 
-const APP_TITLE = "CSVビュアー";
-const PLACEHOLDER =
-  "「ファイルを開く…」（Ctrl+O）を押すか、\nCSV ファイルをこのウィンドウにドラッグ＆ドロップしてください。";
+/** 表の左端の行番号の欄（表の列は 1 つずれる）。 */
+const LABEL = 1;
+const FILTER_DELAY_MS = 250;
+const TOOLTIP_DELAY_MS = 600;
 
-type ThemeKey = "auto" | "light" | "dark";
-
-interface Startup {
-  args: string[];
-  theme: ThemeKey;
-  fontSize: number | null;
-  minFontSize: number;
-  maxFontSize: number;
-  problem: string;
-  settingsPath: string;
-}
-
-interface ColumnInfo {
-  name: string;
-  japanese: string;
-}
-
-interface Opened {
-  id: number;
-  path: string;
-  fileName: string;
-  rowCount: number;
-  columns: ColumnInfo[];
-  fixedCount: number;
-  hasNames: boolean;
-  encoding: string;
-  delimiter: string;
-  warnings: string[];
-  loadMs: number;
-}
-
-const log = (text: string) => void invoke("log", { message: text });
 const emptySelection = (): GridSelection => ({ columns: CompactSelection.empty(), rows: CompactSelection.empty() });
+
+/** 表示の状態（スクロール・列幅）を覚える鍵。全部つなげた表は 1 つ。 */
+const viewStateKey = (s: Snapshot | null) =>
+  s === null ? "" : s.combinedOn ? "combined" : (s.tabs[s.tabIndex]?.key ?? "");
+
+/** 列幅を覚える鍵（補助の列は同じ名前のメインの列と分ける）。 */
+const widthKey = (c: { name: string; aux: boolean }) => (c.aux ? `\u0001${c.name}` : c.name);
 
 // 選択・今のセルの色は Python 版と同じ青系。
 function gridTheme(dark: boolean, px: number): Partial<Theme> {
@@ -117,16 +104,15 @@ function useSystemDark(): boolean {
 }
 
 /** ステータスバー。flash の文はしばらく出してから、いつもの文に戻す（Qt の showMessage と同じ）。 */
-function useStatus() {
-  const [base, setBase] = useState("");
-  const [flashText, setFlashText] = useState<string | null>(null);
+function useFlash() {
+  const [text, setText] = useState<string | null>(null);
   const timer = useRef<number | undefined>(undefined);
-  const flash = useCallback((text: string, ms: number) => {
+  const flash = useCallback((value: string, ms: number) => {
     window.clearTimeout(timer.current);
-    setFlashText(text.replace(/\s*\n\s*/g, " ")); // ステータスバーは 1 行
-    timer.current = window.setTimeout(() => setFlashText(null), ms);
+    setText(value.replace(/\s*\n\s*/g, " ")); // ステータスバーは 1 行
+    timer.current = window.setTimeout(() => setText(null), ms);
   }, []);
-  return { text: flashText ?? base, setBase, flash };
+  return { text, flash };
 }
 
 /** 文字列の幅を測る（列幅を決めるため）。 */
@@ -136,91 +122,215 @@ function measurer(px: number): (text: string) => number {
   return (text) => context.measureText(text).width;
 }
 
+/** 選んだ行・列のひと続きの範囲（[始め, 終わりの次]）。 */
+function spans(selection: CompactSelection): [number, number][] {
+  const result: [number, number][] = [];
+  for (const index of selection) {
+    const last = result[result.length - 1];
+    if (last !== undefined && last[1] === index) last[1] = index + 1;
+    else result.push([index, index + 1]);
+  }
+  return result;
+}
+
+/** 選んだ範囲を、表の列（行番号の欄を除く）の [上, 下, 左, 右] の並びにする。 */
+function selectedRanges(sel: GridSelection, rowCount: number, columnCount: number): [number, number, number, number][] {
+  const ranges: [number, number, number, number][] = [];
+  if (sel.rows.length > 0) {
+    for (const [start, end] of spans(sel.rows)) ranges.push([start, end - 1, 0, columnCount - 1]);
+  } else if (sel.columns.length > 0) {
+    for (const [start, end] of spans(sel.columns)) {
+      const left = Math.max(start, LABEL) - LABEL;
+      if (end - 1 >= LABEL) ranges.push([0, rowCount - 1, left, end - 1 - LABEL]);
+    }
+  } else if (sel.current !== undefined) {
+    for (const r of [sel.current.range, ...sel.current.rangeStack]) {
+      const right = r.x + r.width - 1;
+      if (right >= LABEL) ranges.push([r.y, r.y + r.height - 1, Math.max(r.x, LABEL) - LABEL, right - LABEL]);
+    }
+  }
+  return ranges;
+}
+
+/** 選んだ範囲にかかる行（表示上の行番号）。 */
+function selectedRows(sel: GridSelection): number[] {
+  const rows = new Set<number>();
+  for (const r of sel.rows) rows.add(r);
+  if (sel.current !== undefined) {
+    for (const r of [sel.current.range, ...sel.current.rangeStack]) {
+      for (let y = r.y; y < r.y + r.height; y++) rows.add(y);
+    }
+  }
+  return [...rows].sort((a, b) => a - b);
+}
+
+/** 行番号の欄を押したら、その行を丸ごと選ぶ（Ctrl・Shift で複数）。 */
+function toRowSelection(sel: GridSelection): GridSelection {
+  const current = sel.current;
+  if (current === undefined || current.cell[0] !== 0) return sel;
+  let rows = CompactSelection.empty();
+  for (const r of [current.range, ...current.rangeStack]) rows = rows.add([r.y, r.y + r.height]);
+  return { ...emptySelection(), rows };
+}
+
+interface Tooltip {
+  text: string;
+  x: number;
+  y: number;
+}
+
 export function App() {
   const [startup, setStartup] = useState<Startup | null>(null);
   const [themeKey, setThemeKey] = useState<ThemeKey>("auto");
   const systemDark = useSystemDark();
   const dark = themeKey === "dark" || (themeKey === "auto" && systemDark);
   const [fontSize, setFontSize] = useState(DEFAULT_FONT_SIZE);
-  const [opened, setOpened] = useState<Opened | null>(null);
+  const [snap, setSnap] = useState<Snapshot | null>(null);
+  const [filterText, setFilterText] = useState("");
   const [widths, setWidths] = useState<number[]>([]);
   const [selection, setSelection] = useState<GridSelection>(emptySelection);
-  const status = useStatus();
+  const [progress, setProgress] = useState({ done: 0, total: 0 });
+  const [dialog, setDialog] = useState<"saveSet" | "shortcuts" | "color" | null>(null);
+  const [locationText, setLocationText] = useState("");
+  const [tooltip, setTooltip] = useState<Tooltip | null>(null);
+  const flash = useFlash();
+
   const gridRef = useRef<DataEditorRef>(null);
+  const filterRef = useRef<HTMLInputElement>(null);
+  const jumpRef = useRef<HTMLInputElement>(null);
+  const snapRef = useRef(snap);
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
+  const fontSizeRef = useRef(fontSize);
+  fontSizeRef.current = fontSize;
+  const dialogRef = useRef(dialog);
+  dialogRef.current = dialog;
+  /** 表ごと（タブ・つなげた表）の列幅（列名 → 幅） */
+  const widthStore = useRef(new Map<string, Map<string, number>>());
+  /** 表ごとのスクロールの位置（左上に見えているセル） */
+  const scrollStore = useRef(new Map<string, { x: number; y: number }>());
+  const visible = useRef<Rectangle>({ x: 0, y: 0, width: 0, height: 0 });
+  const restoring = useRef(false);
+  const filterTimer = useRef<number | undefined>(undefined);
+  /** 右クリックしたところ（メニューの項目を選んだときに使う） */
+  const context = useRef<{ rows: number[]; cell: [number, number] | null; column: number }>({
+    rows: [],
+    cell: null,
+    column: -1,
+  });
+  const messages = useRef(Promise.resolve());
   const loadingCells = useRef(0);
-  const bench = useRef(false);
+  const bench = useRef<{ file: string; started: number } | null>(null);
 
   const px = fontPx(fontSize);
   const theme = useMemo(() => gridTheme(dark, px), [dark, px]);
+  const table = snap?.table ?? null;
+  const stateKey = viewStateKey(snap);
 
   useEffect(() => {
     document.body.dataset.theme = dark ? "dark" : "light";
   }, [dark]);
 
-  const cache = useMemo(() => {
-    if (opened === null) return null;
-    const fetchTile = (row: number, rows: number, column: number, columns: number) =>
-      invoke<Tile>("get_tile", { id: opened.id, row, rows, column, columns });
-    return new TileCache(opened.rowCount, opened.columns.length, fetchTile, (region) => {
-      const cells: { cell: Item }[] = [];
-      for (let r = region.y; r < region.y + region.height; r++) {
-        for (let c = region.x; c < region.x + region.width; c++) cells.push({ cell: [c, r] });
+  // ---- 状態の写しを受け取る ----
+
+  const applySnapshot = useCallback(
+    (next: Snapshot) => {
+      const previous = snapRef.current;
+      snapRef.current = next;
+      setSnap(next);
+      if (previous === null || viewStateKey(previous) !== viewStateKey(next)) {
+        window.clearTimeout(filterTimer.current);
+        filterTimer.current = undefined;
+        setFilterText(next.filterText);
       }
-      gridRef.current?.updateCells(cells);
-    });
-  }, [opened]);
-  useEffect(() => () => cache?.dispose(), [cache]);
+      for (const notice of next.notices) flash.flash(notice.text, notice.ms);
+      for (const m of next.messages) {
+        messages.current = messages.current.then(() => message(m.text, { title: m.title, kind: m.kind }).then(() => {}));
+      }
+      if (previous?.title !== next.title) void getCurrentWindow().setTitle(next.title);
+      if (!next.combining) setProgress({ done: 0, total: 0 });
+    },
+    [flash.flash],
+  );
 
-  // ---- ファイルを開く ----
+  /** 今のセルの行を row にして、その行をいちばん上に出す（列は今のまま）。 */
+  const goToRow = useCallback((row: number) => {
+    const column = Math.max(LABEL, selectionRef.current.current?.cell[0] ?? LABEL);
+    const chosen: GridSelection = {
+      ...emptySelection(),
+      current: { cell: [column, row], range: { x: column, y: row, width: 1, height: 1 }, rangeStack: [] },
+    };
+    selectionRef.current = chosen;
+    setSelection(chosen);
+    // 選択を変えると表がその行を見えるところまでスクロールするので、その後でいちばん上に出す
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => gridRef.current?.scrollTo(column, row, "vertical", 0, 0, { vAlign: "start" })),
+    );
+  }, []);
 
-  const openedRef = useRef(opened);
-  openedRef.current = opened;
-  const fontSizeRef = useRef(fontSize);
-  fontSizeRef.current = fontSize;
-
-  const openPath = useCallback(
-    async (path: string) => {
-      status.setBase(`読み込み中: ${path}`);
+  const send = useCallback(
+    async (action: Action): Promise<ActResult | null> => {
       document.body.style.cursor = "wait";
       try {
-        const result = await invoke<Opened>("open_file", { path });
-        const samples = await invoke<string[]>("column_samples", { id: result.id });
-        const measure = measurer(fontPx(fontSizeRef.current));
-        setWidths(result.columns.map((c, i) => estimateWidth(measure, [c.japanese, c.name], samples[i])));
-        const previous = openedRef.current;
-        if (previous !== null) void invoke("close_table", { id: previous.id });
-        setSelection(emptySelection());
-        setOpened(result);
-        status.setBase(
-          statusText({
-            fileName: result.fileName,
-            rowCount: result.rowCount,
-            columnCount: result.columns.length,
-            encoding: result.encoding,
-            delimiter: result.delimiter,
-          }),
-        );
-        void getCurrentWindow().setTitle(`${APP_TITLE} - ${result.path}`);
-        log(`open: ${result.path} ${result.rowCount} 行 × ${result.columns.length} 列 読み込み ${result.loadMs.toFixed(0)} ms`);
+        const result = await act(action);
+        applySnapshot(result.snapshot);
+        if (result.row !== null) goToRow(result.row);
+        return result;
       } catch (error) {
-        status.setBase("");
-        status.flash(`開けませんでした: ${String(error)}`, 8000);
+        flash.flash(`できませんでした: ${String(error)}`, 8000);
+        return null;
       } finally {
         document.body.style.cursor = "";
       }
     },
-    [status.setBase, status.flash],
+    [applySnapshot, goToRow, flash.flash],
   );
 
-  const chooseFile = useCallback(async () => {
+  /** 列名フィルタの入力を待たずに反映する（タブを移る前など）。 */
+  const flushFilter = useCallback(async () => {
+    if (filterTimer.current === undefined) return;
+    window.clearTimeout(filterTimer.current);
+    filterTimer.current = undefined;
+    await send({ kind: "setFilterText", text: filterRef.current?.value ?? "" });
+  }, [send]);
+
+  const run = useCallback(
+    async (action: Action) => {
+      if (action.kind !== "setFilterText") await flushFilter();
+      return send(action);
+    },
+    [flushFilter, send],
+  );
+
+  const onFilterText = useCallback(
+    (text: string) => {
+      setFilterText(text);
+      window.clearTimeout(filterTimer.current);
+      filterTimer.current = window.setTimeout(() => {
+        filterTimer.current = undefined;
+        void send({ kind: "setFilterText", text });
+      }, FILTER_DELAY_MS);
+    },
+    [send],
+  );
+
+  // ---- フォルダ・試験パターン ----
+
+  const chooseFolder = useCallback(async () => {
+    const start = snapRef.current?.openStart || undefined;
+    const folder = await open({ directory: true, title: "フォルダを開く", defaultPath: start });
+    if (typeof folder === "string") await run({ kind: "openPath", path: folder });
+  }, [run]);
+
+  const choosePattern = useCallback(async () => {
+    const start = snapRef.current?.patternStart || undefined;
     const path = await open({
-      filters: [
-        { name: "CSV", extensions: ["csv"] },
-        { name: "すべてのファイル", extensions: ["*"] },
-      ],
+      title: "試験パターン取り込み",
+      defaultPath: start,
+      filters: [{ name: "試験パターン", extensions: ["xlsm"] }],
     });
-    if (typeof path === "string") void openPath(path);
-  }, [openPath]);
+    if (typeof path === "string") await run({ kind: "importTestPattern", path, remember: true });
+  }, [run]);
 
   // ---- 文字サイズ ----
 
@@ -230,53 +340,212 @@ export function App() {
       const next = clampFontSize(size, startup.minFontSize, startup.maxFontSize);
       const old = fontSizeRef.current;
       if (next === old) return;
-      setWidths((w) => scaleWidths(w, fontPx(next) / fontPx(old)));
+      const ratio = fontPx(next) / fontPx(old);
+      for (const store of widthStore.current.values()) {
+        for (const [name, width] of store) store.set(name, scaleWidths([width], ratio)[0]);
+      }
+      setWidths((w) => scaleWidths(w, ratio));
       setFontSize(next);
       void invoke("set_font_size", { size: next });
-      status.flash(`文字サイズ: ${next} pt`, 2000);
+      flash.flash(`文字サイズ: ${next} pt`, 2000);
     },
-    [startup, status.flash],
+    [startup, flash.flash],
   );
 
-  // ---- メニュー・キー ----
+  // ---- コピー ----
 
-  const run = useCallback(
-    (action: Action | "zoomReset") => {
-      if (action === "open") void chooseFile();
-      else if (action === "quit") void invoke("quit");
-      else if (action === "zoomIn") changeFontSize(fontSizeRef.current + 1);
-      else if (action === "zoomOut") changeFontSize(fontSizeRef.current - 1);
-      else if (action === "zoomReset") changeFontSize(DEFAULT_FONT_SIZE);
+  const copyRanges = useCallback(
+    async (ranges: [number, number, number, number][]) => {
+      const t = snapRef.current?.table;
+      if (!t || ranges.length === 0) return;
+      try {
+        await invoke("copy_region", { key: t.key, ranges });
+      } catch (error) {
+        flash.flash(`コピーできませんでした: ${String(error)}`, 5000);
+      }
     },
-    [chooseFile, changeFontSize],
+    [flash.flash],
+  );
+
+  const copySelection = useCallback(async () => {
+    const t = snapRef.current?.table;
+    if (!t) return;
+    await copyRanges(selectedRanges(selectionRef.current, t.rowCount, t.columns.length));
+  }, [copyRanges]);
+
+  // ---- 列セット ----
+
+  const saveColumnSet = useCallback(async () => {
+    const s = snapRef.current;
+    if (s === null) return;
+    if (!s.hasPriority) {
+      await message("優先列が設定されていません。\n「列の並び…」で列を選んでから保存してください。", {
+        title: "列セットを保存",
+        kind: "info",
+      });
+      return;
+    }
+    setDialog("saveSet");
+  }, []);
+
+  const finishSaveSet = useCallback(
+    async (text: string | null) => {
+      setDialog(null);
+      const name = text?.trim() ?? "";
+      if (!name) return;
+      if (await invoke<boolean>("set_name_conflicts", { name })) {
+        const yes = await ask(`「${name}」は既にあります。今の並びで上書きしますか？`, {
+          title: "列セットを保存",
+          kind: "warning",
+        });
+        if (!yes) return;
+      }
+      await run({ kind: "saveColumnSet", name });
+    },
+    [run],
+  );
+
+  // ---- 働き（キー・メニュー・ツールバー） ----
+
+  /** 今のセルの行（なければいちばん上に見えている行）。 */
+  const currentRow = () => selectionRef.current.current?.cell[1] ?? visible.current.y;
+
+  const command = useCallback(
+    (c: Command) => {
+      const s = snapRef.current;
+      if (s === null) return;
+      if (c.startsWith("set:")) {
+        void run({ kind: "applyColumnSet", index: Number(c.slice(4)) });
+        return;
+      }
+      switch (c) {
+        case "open":
+          void chooseFolder();
+          break;
+        case "reload":
+          if (s.folder !== null) void run({ kind: "reload" });
+          break;
+        case "quit":
+          void invoke("quit");
+          break;
+        case "zoomIn":
+          changeFontSize(fontSizeRef.current + 1);
+          break;
+        case "zoomOut":
+          changeFontSize(fontSizeRef.current - 1);
+          break;
+        case "focusFilter":
+          filterRef.current?.focus();
+          filterRef.current?.select();
+          break;
+        case "focusJump":
+          jumpRef.current?.focus();
+          jumpRef.current?.select();
+          break;
+        case "changeFilter":
+          void run({ kind: "setChangeFilter", on: !s.changeFilter });
+          break;
+        case "changeHighlight":
+          void run({ kind: "setChangeHighlight", on: !s.changeHighlight });
+          break;
+        case "aux":
+          void run({ kind: "setAuxInsert", on: !s.auxOn });
+          break;
+        case "combined":
+          void run({ kind: "setCombined", on: !s.combinedOn });
+          break;
+        case "onlyPriority":
+          void run({ kind: "setOnlyPriority", on: !s.onlyPriority });
+          break;
+        case "nextTab":
+        case "prevTab":
+          void run({ kind: "stepTab", step: c === "nextTab" ? 1 : -1, row: currentRow() });
+          break;
+        case "setNone":
+          void run({ kind: "clearPriority" });
+          break;
+        case "shortcuts":
+          setDialog("shortcuts");
+          break;
+      }
+    },
+    [run, chooseFolder, changeFontSize],
+  );
+
+  const menu = useCallback(
+    (id: string) => {
+      const found = commandOfMenu(id);
+      if (found !== null) {
+        command(found);
+        return;
+      }
+      const s = snapRef.current;
+      const target = context.current;
+      switch (id) {
+        case "zoom_reset":
+          changeFontSize(DEFAULT_FONT_SIZE);
+          break;
+        case "save_set":
+          void saveColumnSet();
+          break;
+        case "clear_colors":
+          void run({ kind: "clearManualColors" });
+          break;
+        case "import_pattern":
+          void choosePattern();
+          break;
+        case "clear_pattern":
+          void run({ kind: "clearTestPattern" });
+          break;
+        case "open_settings_file":
+          void invoke("open_settings_file").catch((e) => flash.flash(`開けませんでした: ${String(e)}`, 5000));
+          break;
+        case "reload_settings_file":
+          void run({ kind: "reloadSettingsFile" });
+          break;
+        case "ctx_priority_toggle":
+          void run({ kind: "togglePriority", column: target.column });
+          break;
+        case "ctx_priority_none":
+          void run({ kind: "setPriority", names: [] });
+          break;
+        case "ctx_copy_cell":
+          if (target.cell) void copyRanges([[target.cell[1], target.cell[1], target.cell[0], target.cell[0]]]);
+          break;
+        case "ctx_copy_selection":
+          void copySelection();
+          break;
+        case "ctx_color_last":
+          if (s?.lastRowColor) void run({ kind: "colorRows", rows: target.rows, color: s.lastRowColor });
+          break;
+        case "ctx_color_choose":
+          setDialog("color");
+          break;
+        case "ctx_color_remove":
+          void run({ kind: "colorRows", rows: target.rows, color: null });
+          break;
+      }
+    },
+    [command, changeFontSize, saveColumnSet, run, choosePattern, copyRanges, copySelection, flash.flash],
   );
 
   useEffect(() => {
-    const menuActions: Record<string, Action | "zoomReset"> = {
-      open: "open",
-      quit: "quit",
-      zoom_in: "zoomIn",
-      zoom_out: "zoomOut",
-      zoom_reset: "zoomReset",
-    };
-    const unlistenMenu = listen<string>("menu", (event) => {
-      const action = menuActions[event.payload];
-      if (action) run(action);
-    });
+    const unlistenMenu = listen<string>("menu", (event) => menu(event.payload));
     // Alt だけを押して離したら、Windows と同じくメニューバーを選ぶ
     let altAlone = false;
     const onKey = (event: KeyboardEvent) => {
       altAlone = event.key === "Alt" && !event.repeat;
+      if (dialogRef.current !== null) return; // 小さな窓が出ている間は、その窓がキーを受ける
       const letter = menuKeyOf(event);
-      const action = actionOf(event);
-      if (letter === null && action === null) return;
+      const found = commandOf(event);
+      if (letter === null && found === null) return;
       event.preventDefault();
       event.stopPropagation();
       if (letter !== null) void invoke("open_menu", { key: letter });
-      else if (action !== null) run(action);
+      else if (found !== null) command(found);
     };
     const onKeyUp = (event: KeyboardEvent) => {
-      if (event.key === "Alt" && altAlone) {
+      if (event.key === "Alt" && altAlone && dialogRef.current === null) {
         event.preventDefault();
         void invoke("open_menu", { key: "" });
       }
@@ -287,14 +556,17 @@ export function App() {
       if (!event.ctrlKey) return;
       event.preventDefault();
       event.stopPropagation();
-      if (event.deltaY !== 0) run(event.deltaY < 0 ? "zoomIn" : "zoomOut");
+      if (event.deltaY !== 0) command(event.deltaY < 0 ? "zoomIn" : "zoomOut");
     };
     // WebView の右クリックのメニュー（戻る・再読み込みなど）は出さない
-    const onContextMenu = (event: MouseEvent) => event.preventDefault();
+    const onContextMenu = (event: MouseEvent) => {
+      const target = event.target as HTMLElement;
+      if (!target.closest("input")) event.preventDefault();
+    };
+    const onMouseDown = () => (altAlone = false);
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("keyup", onKeyUp, true);
     window.addEventListener("wheel", onWheel, { capture: true, passive: false });
-    const onMouseDown = () => (altAlone = false);
     window.addEventListener("mousedown", onMouseDown, true);
     window.addEventListener("contextmenu", onContextMenu);
     return () => {
@@ -305,9 +577,9 @@ export function App() {
       window.removeEventListener("wheel", onWheel, true);
       window.removeEventListener("contextmenu", onContextMenu);
     };
-  }, [run]);
+  }, [menu, command]);
 
-  // ---- 起動・テーマ・ドロップ ----
+  // ---- 起動・テーマ・ドロップ・裏の知らせ ----
 
   useEffect(() => {
     void invoke<Startup>("startup").then((info) => {
@@ -315,93 +587,226 @@ export function App() {
       setThemeKey(info.theme);
       if (info.fontSize !== null) setFontSize(info.fontSize);
       fontSizeRef.current = info.fontSize ?? DEFAULT_FONT_SIZE;
-      if (info.problem) {
-        status.flash(info.problem, 15000);
-        void message(info.problem, { title: "設定ファイル", kind: "warning" });
-      }
-      bench.current = info.args.includes("--bench");
+      applySnapshot(info.snapshot);
       const path = info.args.find((a) => !a.startsWith("--"));
-      if (path) void openPath(path);
+      if (info.args.includes("--bench") && path) bench.current = { file: path, started: performance.now() };
+      if (path) void run({ kind: "openPath", path });
     });
     const unlistenTheme = listen<ThemeKey>("theme", (event) => setThemeKey(event.payload));
+    const unlistenSession = listen<Snapshot>("session", (event) => applySnapshot(event.payload));
+    const unlistenProgress = listen<{ done: number; total: number }>("combine-progress", (event) =>
+      setProgress(event.payload),
+    );
     const unlistenDrop = getCurrentWebview().onDragDropEvent((event) => {
       if (event.payload.type !== "drop") return;
-      const csv = event.payload.paths.find((p) => p.toLowerCase().endsWith(".csv"));
-      if (csv) void openPath(csv);
-      else status.flash("CSV ファイルをドロップしてください", 4000);
+      const paths = event.payload.paths;
+      // xlsm は試験パターンとして取り込む（入っているフォルダは開かない）
+      const pattern = paths.find((p) => p.toLowerCase().endsWith(PATTERN_SUFFIX));
+      if (pattern) void run({ kind: "importTestPattern", path: pattern, remember: false });
+      else if (paths.length > 0) void run({ kind: "openPath", path: paths[0] });
     });
     return () => {
       void unlistenTheme.then((f) => f());
+      void unlistenSession.then((f) => f());
+      void unlistenProgress.then((f) => f());
       void unlistenDrop.then((f) => f());
     };
-  }, [openPath, status.flash]);
+    // 起動のときに 1 回だけ
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  // ---- コピー ----
+  // ---- 表のセル ----
 
-  const selectionRef = useRef(selection);
-  selectionRef.current = selection;
+  const viewPointer = table?.key.split(":")[0] ?? "";
+  const cacheRef = useRef<{ cache: TileCache; pointer: string; rows: number; columns: number } | null>(null);
+  const cache = useMemo(() => {
+    const old = cacheRef.current;
+    old?.cache.dispose();
+    if (table === null) {
+      cacheRef.current = null;
+      return null;
+    }
+    const fetchTile = (row: number, rows: number, column: number, columns: number) =>
+      invoke<Tile>("get_tile", { key: table.key, row, rows, column, columns });
+    // 同じ表で中身だけ変わった（色をつけたなど）なら、届くまでは前の中身を出す
+    const same =
+      old !== null && old.pointer === viewPointer && old.rows === table.rowCount && old.columns === table.columns.length;
+    const created = new TileCache(
+      table.rowCount,
+      table.columns.length,
+      fetchTile,
+      (region) => {
+        const cells: { cell: Item }[] = [];
+        for (let r = region.y; r < region.y + region.height; r++) {
+          if (region.x === 0) cells.push({ cell: [0, r] });
+          for (let c = region.x; c < region.x + region.width; c++) cells.push({ cell: [c + LABEL, r] });
+        }
+        gridRef.current?.updateCells(cells);
+      },
+      same ? old.cache : null,
+    );
+    cacheRef.current = { cache: created, pointer: viewPointer, rows: table.rowCount, columns: table.columns.length };
+    return created;
+    // 鍵が同じなら同じ中身
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [table?.key, table?.rowCount, table?.columns.length]);
 
-  /** 選んだ範囲（行・列を丸ごと選んだときも）を Rust でタブ区切りにしてクリップボードへ。 */
-  const copySelection = useCallback(async () => {
-    const table = openedRef.current;
+  // 表が替わったら選択を外す。同じ表でも行・列の数が変わったら外す
+  const shape = `${viewPointer}:${table?.rowCount}:${table?.columns.length}`;
+  useEffect(() => {
+    selectionRef.current = emptySelection();
+    setSelection(emptySelection());
+  }, [shape]);
+
+  // 列幅: 覚えていればその幅、なければ見出しと先頭の行から決める
+  const columnsSignature = table?.columns.map(widthKey).join("\u0002") ?? "";
+  useEffect(() => {
+    if (table === null) {
+      setWidths([]);
+      return;
+    }
+    let store = widthStore.current.get(stateKey);
+    if (store === undefined) {
+      store = new Map();
+      widthStore.current.set(stateKey, store);
+    }
+    const names = table.columns.map(widthKey);
+    const known = names.map((n) => store.get(n));
+    setWidths(known.map((w) => w ?? 100));
+    if (known.every((w) => w !== undefined)) return;
+    let cancelled = false;
+    invoke<string[]>("column_samples", { key: table.key }).then(
+      (samples) => {
+        if (cancelled) return;
+        const measure = measurer(fontPx(fontSizeRef.current));
+        table.columns.forEach((c, i) => {
+          if (!store.has(names[i])) store.set(names[i], estimateWidth(measure, [c.japanese, c.name], samples[i] ?? ""));
+        });
+        setWidths(names.map((n) => store.get(n) ?? 100));
+      },
+      () => {}, // 表が替わった（次の表で決め直す）
+    );
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stateKey, columnsSignature]);
+
+  // タブを移ったら、そのタブで見ていた位置に戻す
+  useEffect(() => {
     if (table === null) return;
-    const sel = selectionRef.current;
-    let region: { x: number; y: number; width: number; height: number } | undefined = sel.current?.range;
-    if (sel.rows.length > 0) {
-      const first = sel.rows.first()!;
-      region = { x: 0, y: first, width: table.columns.length, height: sel.rows.last()! - first + 1 };
-    } else if (sel.columns.length > 0) {
-      const first = sel.columns.first()!;
-      region = { x: first, y: 0, width: sel.columns.last()! - first + 1, height: table.rowCount };
-    }
-    if (region === undefined) return;
-    try {
-      const count = await invoke<number>("copy_region", {
-        id: table.id,
-        row: region.y,
-        rows: region.height,
-        column: region.x,
-        columns: region.width,
-      });
-      log(`copy: ${count} セル`);
-    } catch (error) {
-      status.flash(`コピーできませんでした: ${String(error)}`, 5000);
-    }
-  }, [status.flash]);
+    const saved = scrollStore.current.get(stateKey) ?? { x: 0, y: 0 };
+    restoring.current = true;
+    const frame = requestAnimationFrame(() => {
+      gridRef.current?.scrollTo(Math.max(saved.x, LABEL), saved.y, "both", 0, 0, { hAlign: "start", vAlign: "start" });
+      restoring.current = false;
+    });
+    return () => cancelAnimationFrame(frame);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stateKey, viewPointer === ""]);
 
-  // ---- 表 ----
+  // つなげた表では、今のセルの行がどのファイルの何行目かを出す
+  const currentCellRow = selection.current?.cell[1];
+  useEffect(() => {
+    if (!snap?.combinedOn || table === null || currentCellRow === undefined) {
+      setLocationText("");
+      return;
+    }
+    void invoke<string>("location", { row: currentCellRow }).then(setLocationText);
+  }, [snap?.combinedOn, table?.key, currentCellRow]);
 
-  const columns = useMemo<GridColumn[]>(
-    () => opened?.columns.map((c, i) => ({ id: String(i), title: c.name, width: widths[i] ?? 100 })) ?? [],
-    [opened, widths],
-  );
+  const labelWidth = useMemo(() => {
+    const digits = String(Math.max(1, table?.rowCount ?? 1)).length + 1;
+    return Math.ceil(measurer(px)(`補${"9".repeat(digits)}`)) + 16;
+  }, [px, table?.rowCount]);
+
+  const columns = useMemo<GridColumn[]>(() => {
+    if (table === null) return [];
+    return [
+      { id: "label", title: "", width: labelWidth },
+      ...table.columns.map((c, i) => ({ id: `c${i}`, title: c.name, width: widths[i] ?? 100 })),
+    ];
+  }, [table, widths, labelWidth]);
+
+  const colors = useMemo(() => {
+    const i = dark ? 1 : 0;
+    return { absent: ABSENT_COLORS[i], aux: AUX_ROW_COLORS[i], changed: CHANGED_COLORS[i] };
+  }, [dark]);
 
   const getCellContent = useCallback(
     ([column, row]: Item): GridCell => {
-      const found = cache?.cell(column, row);
+      if (column === 0) {
+        const info = cache?.row(row);
+        return {
+          kind: GridCellKind.Text,
+          data: info?.label ?? "",
+          displayData: info?.label ?? "",
+          allowOverlay: false,
+          contentAlign: "center",
+          themeOverride: { bgCell: theme.bgHeader ?? "#f7f7f8", textDark: theme.textHeader ?? "#313139" },
+        };
+      }
+      const found = cache?.cell(column - LABEL, row);
       if (found === undefined) {
         loadingCells.current++;
         return { kind: GridCellKind.Loading, allowOverlay: false };
       }
+      // その行にない列 ＞ 補助の行 ＞ 行の色
+      const background = found.absent ? colors.absent : found.aux ? colors.aux : (found.color?.[0] ?? null);
+      const text = found.absent || found.aux ? textColorFor(background!) : (found.color?.[1] ?? null);
       return {
         kind: GridCellKind.Text,
         data: found.text,
         displayData: found.text,
         allowOverlay: false,
         contentAlign: found.numeric ? "right" : "left",
-        themeOverride: found.color ? { bgCell: found.color[0], textDark: found.color[1] } : undefined,
+        themeOverride:
+          background !== null || found.changed
+            ? {
+                ...(background !== null ? { bgCell: background, textDark: text! } : {}),
+                ...(found.changed ? { baseFontStyle: `bold ${px}px` } : {}),
+              }
+            : undefined,
       };
     },
-    [cache],
+    [cache, colors, theme, px],
+  );
+
+  // 上の行から変わったセルは、太字・下線にして細い枠で囲む（背景色は行の色に使うので変えない）
+  const drawCell = useCallback<DrawCellCallback>(
+    (args, drawContent) => {
+      drawContent();
+      const { ctx, rect, col, row, cell } = args;
+      if (col < LABEL || cell.kind !== GridCellKind.Text) return;
+      const found = cache?.cell(col - LABEL, row);
+      if (!found?.changed) return;
+      ctx.save();
+      ctx.strokeStyle = colors.changed;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(rect.x + 0.5, rect.y + 0.5, rect.width - 1, rect.height - 1);
+      // 下線（文字の幅だけ）
+      ctx.font = `bold ${px}px ${FONT_FAMILY}`;
+      const textWidth = Math.min(ctx.measureText(found.text.split("\n")[0]).width, rect.width - 12);
+      const left = found.numeric ? rect.x + rect.width - 6 - textWidth : rect.x + 6;
+      const y = Math.round(rect.y + rect.height / 2 + px * 0.6) + 0.5;
+      ctx.strokeStyle = found.absent || found.aux ? textColorFor(found.absent ? colors.absent : colors.aux) : (found.color?.[1] ?? theme.textDark ?? "#000");
+      ctx.beginPath();
+      ctx.moveTo(left, y);
+      ctx.lineTo(left + textWidth, y);
+      ctx.stroke();
+      ctx.restore();
+    },
+    [cache, colors, px, theme],
   );
 
   // 見出しは日本語名があれば 2 段（上：日本語名、下：列名）
   const drawHeader = useCallback<DrawHeaderCallback>(
     (args) => {
       const { ctx, rect, theme: t, columnIndex, isSelected, hoverAmount } = args;
-      const info = opened?.columns[columnIndex];
       ctx.fillStyle = isSelected ? t.accentColor : hoverAmount > 0 ? t.bgHeaderHovered : t.bgHeader;
       ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
+      if (columnIndex < LABEL) return;
+      const info = table?.columns[columnIndex - LABEL];
       ctx.save();
       ctx.beginPath();
       ctx.rect(rect.x + 2, rect.y, rect.width - 4, rect.height);
@@ -410,7 +815,7 @@ export function App() {
       ctx.font = `${px}px ${FONT_FAMILY}`;
       ctx.fillStyle = isSelected ? t.accentFg : t.textHeader;
       const left = rect.x + 6;
-      if (opened?.hasNames) {
+      if (table?.hasNames) {
         ctx.fillText(info?.japanese ?? "", left, rect.y + rect.height * 0.3);
         ctx.fillText(info?.name ?? "", left, rect.y + rect.height * 0.72);
       } else {
@@ -418,13 +823,45 @@ export function App() {
       }
       ctx.restore();
     },
-    [opened, px],
+    [table, px],
   );
 
-  // 計測モード: 開いて見えているセルが全部届くまでの時間を測り、スクロールして測る
+  // ---- ツールチップ ----
+
+  const tooltipTimer = useRef<number | undefined>(undefined);
+  const onItemHovered = useCallback(
+    (args: GridMouseEventArgs) => {
+      window.clearTimeout(tooltipTimer.current);
+      setTooltip(null);
+      let text: string | null | undefined = null;
+      if (args.kind === "header" && args.location[0] >= LABEL) {
+        text = table?.columns[args.location[0] - LABEL]?.tooltip;
+      } else if (args.kind === "cell") {
+        const [column, row] = args.location;
+        if (column === 0) text = cache?.row(row)?.tooltip;
+        else {
+          const found = cache?.cell(column - LABEL, row);
+          if (found && needsTooltip(found.text)) text = found.text;
+        }
+      }
+      if (!text || args.kind === "out-of-bounds") return;
+      const shown = text;
+      const { bounds } = args;
+      tooltipTimer.current = window.setTimeout(
+        () => setTooltip({ text: shown, x: bounds.x + 8, y: bounds.y + bounds.height + 4 }),
+        TOOLTIP_DELAY_MS,
+      );
+    },
+    [table, cache],
+  );
+
+  // ---- 計測モード ----
+  // 開いて見えているセルが全部届くまでの時間を測り、スクロールして測る
+
   useEffect(() => {
-    if (opened === null || !bench.current) return;
-    const started = performance.now();
+    const started = bench.current;
+    if (table === null || started === null || widths.length === 0) return;
+    bench.current = null;
     let frames = 0;
     const check = () => {
       frames++;
@@ -435,7 +872,7 @@ export function App() {
           check();
           return;
         }
-        log(`bench 表示まで ${(performance.now() - started + opened.loadMs).toFixed(0)} ms（読み込み ${opened.loadMs.toFixed(0)} ms）`);
+        log(`bench 表示まで ${(performance.now() - started.started).toFixed(0)} ms（${table.rowCount} 行 × ${table.columns.length} 列）`);
         const scroller = document.querySelector<HTMLElement>(".dvn-scroller");
         if (scroller === null) return;
         void runBench({
@@ -446,37 +883,54 @@ export function App() {
             return n;
           },
           copySample: async () => {
-            const chosen: GridSelection = {
-              current: { cell: [0, 0], range: { x: 0, y: 0, width: 5, height: 3 }, rangeStack: [] },
-              ...emptySelection(),
-            };
-            selectionRef.current = chosen;
-            setSelection(chosen);
-            await copySelection();
+            await copyRanges([[0, 2, 0, 4]]);
           },
           log,
         }).then(() => void invoke("quit"));
       });
     };
     requestAnimationFrame(check);
-  }, [opened, copySelection]);
+  }, [table, widths, copyRanges]);
 
-  const warnings = opened?.warnings ?? [];
+  // ---- 画面 ----
+
+  if (snap === null) return <div className="app" />;
+  const warnings = table?.warnings ?? [];
+  const statusText = flash.text ?? table?.status ?? "";
 
   return (
     <div className="app">
+      <Toolbar
+        snapshot={snap}
+        filterText={filterText}
+        onFilterText={onFilterText}
+        onFilterFlush={() => void flushFilter()}
+        filterRef={filterRef}
+        jumpRef={jumpRef}
+        onJump={(text) => {
+          void run({ kind: "jumpToNumber", text }).then(() => jumpRef.current?.select());
+        }}
+        onCommand={command}
+        onExclude={(name) => void run({ kind: "setActiveExcludeSet", name })}
+      />
+      <TabBar snapshot={snap} onSelect={(index) => void run({ kind: "selectTab", index })} />
       {warnings.length > 0 && <div className="warnings">{warnings.map((w) => `⚠ ${w}`).join("\n")}</div>}
-      <div className="grid">
-        {opened ? (
+      <div className="grid" onMouseLeave={() => setTooltip(null)}>
+        {table !== null ? (
           <DataEditor
             ref={gridRef}
             columns={columns}
-            rows={opened.rowCount}
+            rows={table.rowCount}
             getCellContent={getCellContent}
-            onVisibleRegionChanged={(range) => cache?.prefetch(range)}
-            freezeColumns={opened.fixedCount}
-            rowMarkers="number"
-            headerHeight={headerHeight(px, opened.hasNames)}
+            drawCell={drawCell}
+            onVisibleRegionChanged={(range) => {
+              visible.current = range;
+              cache?.prefetch({ ...range, x: Math.max(0, range.x - LABEL) });
+              if (!restoring.current) scrollStore.current.set(stateKey, { x: range.x, y: range.y });
+            }}
+            freezeColumns={table.fixedCount + LABEL}
+            rowMarkers="none"
+            headerHeight={headerHeight(px, table.hasNames)}
             rowHeight={rowHeight(px)}
             drawHeader={drawHeader}
             theme={theme}
@@ -491,22 +945,75 @@ export function App() {
             }}
             gridSelection={selection}
             onGridSelectionChange={(value) => {
-              selectionRef.current = value;
-              setSelection(value);
+              const next = toRowSelection(value);
+              selectionRef.current = next;
+              setSelection(next);
             }}
-            onColumnResize={(_column, width, index) =>
-              setWidths((w) => w.map((old, i) => (i === index ? width : old)))
-            }
+            onColumnResize={(column, width, index) => {
+              if (index < LABEL) return;
+              const key = widthKey(table.columns[index - LABEL] ?? { name: column.title, aux: false });
+              widthStore.current.get(stateKey)?.set(key, width);
+              setWidths((w) => w.map((old, i) => (i === index - LABEL ? width : old)));
+            }}
+            onHeaderContextMenu={(column, event) => {
+              event.preventDefault();
+              if (column < LABEL) return;
+              context.current = { ...context.current, column: column - LABEL };
+              void invoke("popup_header_menu", { column: column - LABEL });
+            }}
+            onCellContextMenu={([column, row], event) => {
+              event.preventDefault();
+              const chosen = selectedRows(selectionRef.current);
+              const rows = chosen.includes(row) ? chosen : [row];
+              context.current = { rows, cell: column >= LABEL ? [column - LABEL, row] : null, column: -1 };
+              const hasSelection = selectedRanges(selectionRef.current, table.rowCount, table.columns.length).length > 0;
+              void invoke("popup_cell_menu", { rows, onCell: column >= LABEL, hasSelection });
+            }}
+            onItemHovered={onItemHovered}
             minColumnWidth={40}
             maxColumnAutoWidth={300}
             width="100%"
             height="100%"
           />
         ) : (
-          <div className="placeholder">{PLACEHOLDER}</div>
+          <div className="placeholder">{snap.combining ? "" : snap.placeholder}</div>
+        )}
+        {tooltip && (
+          <div className="tooltip" style={{ left: tooltip.x, top: tooltip.y }}>
+            {tooltip.text}
+          </div>
         )}
       </div>
-      <div className="status">{status.text}</div>
+      <div className="status">
+        <span className="status-text">{statusText}</span>
+        {locationText && <span className="location">{locationText}</span>}
+      </div>
+      {dialog === "saveSet" && (
+        <TextPrompt
+          title="列セットを保存"
+          label={`今の優先列: ${snap.priorityText}\n\nセットの名前:`}
+          initial={snap.defaultSetName}
+          onDone={(text) => void finishSaveSet(text)}
+        />
+      )}
+      {dialog === "shortcuts" && <ShortcutsDialog onClose={() => setDialog(null)} />}
+      {dialog === "color" && (
+        <ColorDialog
+          title="行の色を選ぶ"
+          initial={snap.lastRowColor ?? DEFAULT_ROW_COLOR}
+          onDone={(color) => {
+            setDialog(null);
+            if (color !== null) void run({ kind: "colorRows", rows: context.current.rows, color });
+          }}
+        />
+      )}
+      {snap.combining && (
+        <CombineProgress
+          done={progress.done}
+          total={progress.total}
+          onCancel={() => void run({ kind: "cancelCombine" })}
+        />
+      )}
     </div>
   );
 }

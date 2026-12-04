@@ -11,6 +11,7 @@ pub mod column_sets;
 pub mod loader;
 pub mod pattern_import;
 pub mod pycsv;
+pub mod session;
 pub mod settings;
 mod pyunicode;
 pub mod table;
