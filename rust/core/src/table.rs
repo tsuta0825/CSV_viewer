@@ -1,4 +1,13 @@
-//! 1 ファイル分の表。セルの文字列は 1 つの大きな String にまとめて持ち、メモリを小さくする。
+//! 1 ファイル分の表と、列の探し方・列の並び・変化の計算。Python 版の table_data.py に当たる。
+//!
+//! セルの文字列は 1 つの大きな String にまとめて持ち、メモリを小さくする。
+
+use std::collections::HashSet;
+
+use crate::text::{is_blank, same_value, to_number};
+
+/// 最初の何列を固定列にするか。
+pub const FIXED_COLUMN_COUNT: usize = 3;
 
 /// 列名が空欄の列の名前（「列N」）。
 pub fn default_column_name(index: usize) -> String {
@@ -9,7 +18,7 @@ pub fn default_column_name(index: usize) -> String {
 pub fn clean_header(header: &[String], column_count: usize) -> Vec<String> {
     (0..column_count)
         .map(|i| match header.get(i) {
-            Some(name) if !name.trim().is_empty() => name.clone(),
+            Some(name) if !is_blank(name) => name.clone(),
             _ => default_column_name(i),
         })
         .collect()
@@ -35,6 +44,37 @@ impl Table {
         Self { columns, row_count, text, ends }
     }
 
+    /// 行のリスト（1 行目はヘッダー）から作る。Python 版の TableData(raw_rows, column_count) と同じ。
+    /// 列が足りない行は空欄で埋め、多い分は捨てる。
+    pub fn from_rows<S: AsRef<str>>(raw_rows: &[Vec<S>], column_count: usize) -> Self {
+        let header: Vec<String> =
+            raw_rows.first().map(|h| h.iter().map(|c| c.as_ref().to_owned()).collect()).unwrap_or_default();
+        let body = raw_rows.get(1..).unwrap_or(&[]);
+        let mut builder = TableBuilder::new(column_count, body.len(), 0);
+        for row in body {
+            builder.push_row(row.iter().map(AsRef::as_ref));
+        }
+        builder.finish(clean_header(&header, column_count))
+    }
+
+    /// 2 行目以降のうち、上の行から値が変わった行の割合（0〜1）。
+    pub fn change_rate(&self, column: usize) -> f64 {
+        if self.row_count < 2 {
+            return 0.0;
+        }
+        let changed = self.changed_flags(column).iter().filter(|&&f| f != 0).count();
+        changed as f64 / (self.row_count - 1) as f64
+    }
+
+    /// 表示する行（元の行番号）をファイルの順のまま。change_columns を渡すと、その列のどれかが
+    /// 上の行から変わった行（と先頭の行）だけにする。
+    pub fn row_order(&self, change_columns: Option<&[usize]>) -> Vec<usize> {
+        let Some(columns) = change_columns else { return (0..self.row_count).collect() };
+        let flags: Vec<Vec<u8>> = columns.iter().map(|&c| self.changed_flags(c)).collect();
+        let mask = changed_rows(self.row_count, flags.iter().map(Vec::as_slice));
+        (0..self.row_count).filter(|&r| mask[r]).collect()
+    }
+
     pub fn column_count(&self) -> usize {
         self.columns.len()
     }
@@ -50,14 +90,118 @@ impl Table {
         &self.text[start..end]
     }
 
-    /// 列 column の、行ごとの「すぐ上の行と違うか」の印（試作用: 文字列で比べるだけ）。
+    /// 列名 name の列番号（find_column と同じ決まり）。
+    pub fn column_index(&self, name: &str) -> Option<usize> {
+        find_column(&self.columns, name)
+    }
+
+    /// 空欄以外の値がすべて数値として読める列なら true（空欄だけの列は false）。
+    pub fn is_numeric(&self, column: usize) -> bool {
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut any_value = false;
+        for row in 0..self.row_count {
+            let cell = self.cell(row, column);
+            if !seen.insert(cell) || is_blank(cell) {
+                continue;
+            }
+            any_value = true;
+            if to_number(cell).is_none() {
+                return false;
+            }
+        }
+        any_value
+    }
+
+    /// 列 column の、行ごとの「すぐ上の行から値が変わったか」の印（1 なら変わった。先頭の行は 0）。
+    /// 比べ方は same_value（'1,000' と '1000' は同じ）。
     pub fn changed_flags(&self, column: usize) -> Vec<u8> {
         let mut flags = vec![0u8; self.row_count];
         for row in 1..self.row_count {
-            flags[row] = (self.cell(row, column) != self.cell(row - 1, column)) as u8;
+            let (above, here) = (self.cell(row - 1, column), self.cell(row, column));
+            flags[row] = (above != here && !same_value(here, above)) as u8;
         }
         flags
     }
+
+    /// 変化を比べる列（元の列番号）。固定列と、除外リストの列名の列は比べない。
+    pub fn compared_columns<'a>(&self, excluded: impl IntoIterator<Item = &'a str>) -> Vec<usize> {
+        let excluded = find_columns(&self.columns, excluded);
+        (FIXED_COLUMN_COUNT.min(self.column_count())..self.column_count())
+            .filter(|c| !excluded.contains(c))
+            .collect()
+    }
+}
+
+/// 列ごとの変化の印から、どれかの列が上の行から変わった行なら true の印にする。先頭の行はいつも true。
+pub fn changed_rows<'a>(row_count: usize, flags: impl IntoIterator<Item = &'a [u8]>) -> Vec<bool> {
+    let mut mask = vec![false; row_count];
+    for column in flags {
+        for (hit, &flag) in mask.iter_mut().zip(column) {
+            *hit |= flag != 0;
+        }
+    }
+    if let Some(first) = mask.first_mut() {
+        *first = true;
+    }
+    mask
+}
+
+/// 列名 name の列番号。すべての機能で同じ決まりで探す。
+///
+/// 完全一致だけ（大文字小文字・前後の空白が違えば別の列）。同じ名前の列が 2 つ以上なら左の列。
+pub fn find_column(columns: &[String], name: &str) -> Option<usize> {
+    columns.iter().position(|c| c == name)
+}
+
+/// names のそれぞれを find_column で探した列番号の集まり（見つからない名前は無視）。
+pub fn find_columns<'a>(columns: &[String], names: impl IntoIterator<Item = &'a str>) -> HashSet<usize> {
+    names.into_iter().filter_map(|name| find_column(columns, name)).collect()
+}
+
+/// 画面に出す列名。前後に空白があれば見えるように引用符で囲む。
+pub fn show_column_name(name: &str) -> String {
+    if name != crate::text::py_strip(name) {
+        format!("\"{name}\"")
+    } else {
+        name.to_owned()
+    }
+}
+
+/// まったく同じ名前の列が 2 つ以上あれば警告の文。
+pub fn duplicate_name_warning(columns: &[String]) -> Option<String> {
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut same: Vec<&str> = Vec::new();
+    for name in columns {
+        if !seen.insert(name) && !same.contains(&name.as_str()) {
+            same.push(name);
+        }
+    }
+    if same.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = same.iter().map(|n| show_column_name(n)).collect();
+    Some(format!("同じ名前の列があります（左の列を使います）: {}", names.join("、")))
+}
+
+/// 表示する列の並び（元の列番号）。
+///
+/// 並びは [最初の 3 列（固定）] [優先列（priority の順）] [残りの列（元の順）]。
+/// only_priority なら残りの列は並べない。priority に固定列の名前や存在しない名前があっても無視する。
+pub fn compute_column_order(columns: &[String], priority: &[String], only_priority: bool) -> Vec<usize> {
+    let fixed: Vec<usize> = (0..FIXED_COLUMN_COUNT.min(columns.len())).collect();
+    let mut used: HashSet<usize> = fixed.iter().copied().collect();
+    let mut order = fixed;
+    for name in priority {
+        if let Some(index) = find_column(columns, name) {
+            if used.insert(index) {
+                order.push(index);
+            }
+        }
+    }
+    if !only_priority {
+        order.extend((0..columns.len()).filter(|i| !used.contains(i)));
+    }
+    order
 }
 
 /// 行を 1 行ずつ足して表を作る。
