@@ -210,6 +210,7 @@ export function App() {
   const [selection, setSelection] = useState<GridSelection>(emptySelection);
   const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [dialog, setDialog] = useState<DialogKind | null>(null);
+  const [colorOpen, setColorOpen] = useState(false);
   /** 編集のダイアログに渡す中身（開くときに Rust から取る） */
   const [dialogInfo, setDialogInfo] = useState<{ data: DialogData; rates: RateRow[] } | null>(null);
   const [locationText, setLocationText] = useState("");
@@ -593,6 +594,16 @@ export function App() {
           break;
         case "ctx_color_remove":
           void run({ kind: "colorRows", rows: target.rows, color: null });
+          break;
+        case "ctx_color_only":
+          void run({ kind: "colorFilterFromRows", rows: target.rows });
+          break;
+        case "ctx_color_all":
+        case "color_filter_off":
+          void run({ kind: "setColorFilter", colors: null });
+          break;
+        case "color_filter":
+          setColorOpen(true);
           break;
       }
     },
@@ -1021,6 +1032,9 @@ export function App() {
         }}
         onCommand={command}
         onExclude={(name) => void run({ kind: "setActiveExcludeSet", name })}
+        colorOpen={colorOpen}
+        onColorOpen={setColorOpen}
+        onColorFilter={(colors) => void run({ kind: "setColorFilter", colors })}
       />
       <TabBar snapshot={snap} onSelect={(index) => void run({ kind: "selectTab", index })} />
       {warnings.length > 0 && <div className="warnings">{warnings.map((w) => `⚠ ${w}`).join("\n")}</div>}

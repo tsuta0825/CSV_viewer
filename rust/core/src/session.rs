@@ -19,7 +19,7 @@ use crate::pattern_import::{load_pattern, pattern_rows, seconds_of_text, value_k
 use crate::settings::AppSettings;
 use crate::table::{duplicate_name_warning, show_column_name, Grid, FIXED_COLUMN_COUNT};
 use crate::text::py_strip;
-use crate::view::{ActiveAux, Data, Excluded, TableView};
+use crate::view::{color_key, ActiveAux, ColorCount, ColorFilter, Data, Excluded, TableView};
 
 pub const APP_TITLE: &str = "CSVビュアー";
 
@@ -67,13 +67,22 @@ struct Tab {
     result: Option<Arc<LoadResult>>,
     view: Option<SharedView>,
     filter_text: String,
+    /// 色の絞り込み（列名フィルタと同じくタブごとに覚え、保存はしない）
+    color_filter: ColorFilter,
     /// 手でつけた行の色（元の行番号 → 色）。メモリにだけ持ち、再読み込みで消える
     manual_colors: HashMap<usize, String>,
 }
 
 impl Tab {
     fn new(entry: CsvFileEntry) -> Self {
-        Self { entry, result: None, view: None, filter_text: String::new(), manual_colors: HashMap::new() }
+        Self {
+            entry,
+            result: None,
+            view: None,
+            filter_text: String::new(),
+            color_filter: None,
+            manual_colors: HashMap::new(),
+        }
     }
 
     fn discard_data(&mut self) {
@@ -115,6 +124,7 @@ pub struct Session {
     pub combined_on: bool,
     combined: Option<(Arc<CombinedTable>, SharedView)>,
     combined_filter_text: String,
+    combined_color_filter: ColorFilter,
     combine_request: Option<CombineItems>,
     combining: bool,
     pattern: Option<ImportedPattern>,
@@ -147,6 +157,7 @@ impl Session {
             combined_on,
             combined: None,
             combined_filter_text: String::new(),
+            combined_color_filter: None,
             combine_request: None,
             combining: false,
             pattern: None,
@@ -365,7 +376,8 @@ impl Session {
         if self.combined_on {
             if let Some((_, view)) = self.combined.clone() {
                 let filter = self.combined_filter_text.clone();
-                self.sync_view(&view, &filter, None);
+                let colors = self.combined_color_filter.clone();
+                self.sync_view(&view, &filter, &colors, None);
             }
             return;
         }
@@ -376,7 +388,8 @@ impl Session {
         self.ensure_view(index);
         let view = self.tabs[index].view.clone().expect("ensure_view で作った");
         let filter = self.tabs[index].filter_text.clone();
-        self.sync_view(&view, &filter, Some(index));
+        let colors = self.tabs[index].color_filter.clone();
+        self.sync_view(&view, &filter, &colors, Some(index));
     }
 
     fn ensure_view(&mut self, index: usize) {
@@ -398,7 +411,7 @@ impl Session {
     }
 
     /// 表の列と行の選び方を、今の列名フィルタ・変化フィルタ・補助 CSV に合わせる。
-    fn sync_view(&mut self, view: &SharedView, filter_text: &str, tab: Option<usize>) {
+    fn sync_view(&mut self, view: &SharedView, filter_text: &str, colors: &ColorFilter, tab: Option<usize>) {
         let excluded = self.change_excluded();
         let highlight = self.highlight_excluded();
         let aux_changed = !self.aux_matches(&view.read().unwrap());
@@ -410,6 +423,47 @@ impl Session {
         if let Some(aux) = aux {
             v.set_aux(aux);
         }
+        v.set_color_filter(colors.clone()); // 同じなら何もしない
+    }
+
+    // ---- 色の絞り込み ----
+
+    /// 残す色を決める（None で絞り込みをやめる。"" は色のない行）。
+    pub fn set_color_filter(&mut self, colors: Option<Vec<String>>) {
+        let filter: ColorFilter = colors.map(|colors| {
+            colors.iter().map(|c| if c.trim().is_empty() { String::new() } else { color_key(c) }).collect()
+        });
+        if self.combined_on {
+            if self.combined.is_none() {
+                return;
+            }
+            self.combined_color_filter = filter;
+        } else if let Some(tab) = self.tabs.get_mut(self.tab_index) {
+            tab.color_filter = filter;
+        } else {
+            return;
+        }
+        self.show_current();
+    }
+
+    /// 表示上の行 view_rows の色（色のない行は ""）の行だけにする（右クリックの「この色の行だけ表示」）。
+    pub fn color_filter_from_rows(&mut self, view_rows: &[usize]) {
+        let colors = match self.current_view() {
+            Some(view) => {
+                let v = view.read().unwrap();
+                let colors: BTreeSet<String> = view_rows
+                    .iter()
+                    .filter(|&&r| r < v.row_count() && !v.is_aux_row(r))
+                    .map(|&r| v.row_color(r).map(color_key).unwrap_or_default())
+                    .collect();
+                colors
+            }
+            None => return,
+        };
+        if colors.is_empty() {
+            return;
+        }
+        self.set_color_filter(Some(colors.into_iter().collect()));
     }
 
     // ---- 列名フィルタ・変化フィルタ ----
@@ -588,6 +642,17 @@ impl Session {
             text: "このタブの手動の色をすべて外す".into(),
             enabled: !v.manual_colors().is_empty(),
         });
+        menu.push(MenuEntry::Separator);
+        let colors: BTreeSet<String> = rows.iter().map(|&r| v.row_color(r).map(color_key).unwrap_or_default()).collect();
+        let text = match (colors.len(), colors.first().map(String::as_str)) {
+            (1, Some("")) => format!("{target}と同じく色のない行だけ表示"),
+            (1, _) => format!("{target}と同じ色の行だけ表示"),
+            (n, _) => format!("{target}の色（{n} 種類）の行だけ表示"),
+        };
+        menu.push(MenuEntry::item("ctx_color_only", &text));
+        if v.color_filter().is_some() {
+            menu.push(MenuEntry::item("ctx_color_all", "色の絞り込みをやめる"));
+        }
         menu
     }
 
@@ -1221,10 +1286,15 @@ impl Session {
 
     fn status(&self, view: &TableView) -> String {
         let total = view.data().row_count();
-        let mut rows = if view.change_excluded.is_some() {
-            format!("変化あり {} / {} 行", format_count(view.visible_row_count()), format_count(total))
-        } else {
-            format!("{} 行", format_count(total))
+        let filtered = match (view.change_excluded.is_some(), view.color_filter().is_some()) {
+            (true, true) => Some("変化あり・色で絞り込み"),
+            (true, false) => Some("変化あり"),
+            (false, true) => Some("色で絞り込み"),
+            (false, false) => None,
+        };
+        let mut rows = match filtered {
+            Some(label) => format!("{label} {} / {} 行", format_count(view.visible_row_count()), format_count(total)),
+            None => format!("{} 行", format_count(total)),
         };
         if view.highlight_excluded.is_some() {
             rows += "（変化したセルを強調）";
@@ -1321,6 +1391,8 @@ impl Session {
                 combined: matches!(v.data(), Data::Combined(_)),
                 has_manual_colors: !v.manual_colors().is_empty(),
                 filter_text: v.filter_text.clone(),
+                colors: v.color_counts().to_vec(),
+                color_filter_on: v.color_filter().is_some(),
             }
         });
         let title = match &self.folder {
@@ -1438,6 +1510,9 @@ pub struct TableInfo {
     pub combined: bool,
     pub has_manual_colors: bool,
     pub filter_text: String,
+    /// 色の絞り込みの一覧（今の表にある色と行数）
+    pub colors: Vec<ColorCount>,
+    pub color_filter_on: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1560,6 +1635,40 @@ mod tests {
         assert!(s.tabs[1].result.is_none()); // まだ開いていないタブは読まない
         let table = s.snapshot().table.unwrap();
         assert_eq!((table.row_count, table.columns.len(), table.fixed_count), (3, 6, 3));
+    }
+
+    #[test]
+    fn color_filter_kept_per_tab_and_from_menu() {
+        let dir = TempDir::new().unwrap();
+        let mut s = session(&dir);
+        s.open_folder(&folder(&dir));
+        s.color_rows(&[0, 2], Some("#FF0000"));
+        let menu = s.cell_menu(&[1], true, false);
+        assert!(menu.iter().any(|m| matches!(m, MenuEntry::Item { id, text, .. } if id == "ctx_color_only" && text == "この行と同じく色のない行だけ表示")));
+        assert!(!menu.iter().any(|m| matches!(m, MenuEntry::Item { id, .. } if id == "ctx_color_all")));
+
+        s.color_filter_from_rows(&[0]);
+        let table = s.snapshot().table.unwrap();
+        assert_eq!(table.row_count, 2);
+        assert!(table.color_filter_on);
+        assert!(table.status.contains("色で絞り込み 2 / 3 行"), "{}", table.status);
+        assert_eq!(table.colors.iter().map(|c| (c.color.as_str(), c.count, c.checked)).collect::<Vec<_>>(), [("#ff0000", 2, true), ("", 1, false)]);
+        let menu = s.cell_menu(&[0, 1], true, false);
+        assert!(menu.iter().any(|m| matches!(m, MenuEntry::Item { id, text, .. } if id == "ctx_color_only" && text == "2 行と同じ色の行だけ表示")));
+        assert!(menu.iter().any(|m| matches!(m, MenuEntry::Item { id, .. } if id == "ctx_color_all")));
+
+        s.select_tab(1); // ほかのタブは絞り込まない
+        assert!(!s.snapshot().table.unwrap().color_filter_on);
+        s.select_tab(0);
+        assert_eq!(s.snapshot().table.unwrap().row_count, 2);
+
+        s.color_rows(&[0], None); // 色を外した行は消える
+        assert_eq!(s.snapshot().table.unwrap().row_count, 1);
+        s.set_color_filter(Some(vec!["".into(), "#ff0000".into()]));
+        assert_eq!(s.snapshot().table.unwrap().row_count, 3);
+        s.set_color_filter(None);
+        let table = s.snapshot().table.unwrap();
+        assert!(!table.color_filter_on && table.status.contains("3 行"));
     }
 
     #[test]

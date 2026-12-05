@@ -195,3 +195,11 @@ export function addHiddenColumn(list: AuxColumn[], name: string): AuxColumn[] {
   if (list.some((c) => c.name === name)) return list.map((c) => (c.name === name ? { ...c, shown: false } : c));
   return [...list, { name, shown: false, missing: false }];
 }
+
+/** 色の絞り込みの一覧で color を押したあとに残す色（null は絞り込みをやめる）。
+ * 絞り込んでいなければその色だけにし、絞り込み中なら足し引きする（全部外したらやめる）。 */
+export function toggleColor(colors: { color: string; checked: boolean }[], color: string): string[] | null {
+  const checked = colors.filter((c) => c.checked).map((c) => c.color);
+  const next = checked.includes(color) ? checked.filter((c) => c !== color) : [...checked, color];
+  return next.length === 0 ? null : next;
+}

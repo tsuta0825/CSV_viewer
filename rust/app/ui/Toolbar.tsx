@@ -1,8 +1,10 @@
 // ツールバー（表を見ながらよく使うものだけ。すべての機能はメニューバーにある）とタブ。
 import { type RefObject, useEffect, useRef } from "react";
 
-import type { Snapshot } from "./api";
+import type { ColorCount, Snapshot } from "./api";
+import { toggleColor } from "./editing";
 import type { Command } from "./keys";
+import { formatCount } from "./layout";
 
 interface ToolbarProps {
   snapshot: Snapshot;
@@ -14,6 +16,85 @@ interface ToolbarProps {
   onJump: (text: string) => void;
   onCommand: (command: Command) => void;
   onExclude: (name: string) => void;
+  /** 色の絞り込みの一覧を開いているか（メニューの「色で絞り込む…」でも開く） */
+  colorOpen: boolean;
+  onColorOpen: (open: boolean) => void;
+  /** 残す色を決める（null で絞り込みをやめる） */
+  onColorFilter: (colors: string[] | null) => void;
+}
+
+function Swatch({ color }: { color: string }) {
+  return <span className={color ? "color-chip" : "color-chip none"} style={color ? { background: color } : undefined} />;
+}
+
+/** 色の絞り込み: ボタンを押すと、今の表にある色と行数の一覧を出す。チェックした色の行だけを残す。 */
+function ColorFilter(props: {
+  colors: ColorCount[];
+  on: boolean;
+  enabled: boolean;
+  open: boolean;
+  onOpen: (open: boolean) => void;
+  onChange: (colors: string[] | null) => void;
+}) {
+  const { colors, open, onOpen } = props;
+  const box = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: MouseEvent) => {
+      if (!box.current?.contains(event.target as Node)) onOpen(false);
+    };
+    window.addEventListener("mousedown", close);
+    box.current?.querySelector<HTMLElement>(".color-list input, .color-list button")?.focus();
+    return () => window.removeEventListener("mousedown", close);
+  }, [open, onOpen]);
+  const checked = colors.filter((c) => c.checked);
+  return (
+    <span
+      className="color-filter"
+      ref={box}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && open) {
+          event.preventDefault();
+          event.stopPropagation();
+          onOpen(false);
+        }
+      }}
+    >
+      <button
+        type="button"
+        className={props.on ? "tool on" : "tool"}
+        title="行の色で絞り込む（チェックした色の行だけを表示する。補助 CSV の行はいつも残す）"
+        aria-haspopup="true"
+        aria-expanded={open}
+        disabled={!props.enabled}
+        onClick={() => onOpen(!open)}
+      >
+        色:{" "}
+        {props.on ? (
+          checked.map((c) => <Swatch key={c.color} color={c.color} />)
+        ) : (
+          "すべて"
+        )}{" "}
+        ▾
+      </button>
+      {open && (
+        <div className="color-list" role="dialog" aria-label="色で絞り込む">
+          <button type="button" className="tool all" disabled={!props.on} onClick={() => props.onChange(null)}>
+            すべて表示（絞り込みをやめる）
+          </button>
+          {colors.length === 0 && <div className="empty">行がありません</div>}
+          {colors.map((c) => (
+            <label key={c.color} className="color-item" title={c.color || "色のない行"}>
+              <input type="checkbox" checked={c.checked} onChange={() => props.onChange(toggleColor(colors, c.color))} />
+              <Swatch color={c.color} />
+              <span className="name">{c.label}</span>
+              <span className="count">{formatCount(c.count)} 行</span>
+            </label>
+          ))}
+        </div>
+      )}
+    </span>
+  );
 }
 
 function Toggle(props: { label: string; tip: string; on: boolean; enabled?: boolean; onClick: () => void }) {
@@ -144,6 +225,16 @@ export function Toolbar(props: ToolbarProps) {
         <option disabled>──────────</option>
         <option value="edit">除外リストを編集…</option>
       </select>
+      <span className="sep" />
+
+      <ColorFilter
+        colors={s.table?.colors ?? []}
+        on={s.table?.colorFilterOn ?? false}
+        enabled={s.table !== null}
+        open={props.colorOpen && s.table !== null}
+        onOpen={props.onColorOpen}
+        onChange={props.onColorFilter}
+      />
       <span className="sep" />
 
       <Toggle

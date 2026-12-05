@@ -32,6 +32,8 @@ pub struct MenuHandles {
     only_priority: CheckMenuItem<Wry>,
     set_menu: Submenu<Wry>,
     clear_colors: MenuItem<Wry>,
+    color_filter: MenuItem<Wry>,
+    color_filter_off: MenuItem<Wry>,
     clear_pattern: MenuItem<Wry>,
     /// 列セットのメニューに今出しているもの（名前・キー・印）。変わったときだけ作り直す
     shown_sets: Option<(bool, Vec<(String, String, bool)>)>,
@@ -106,6 +108,8 @@ pub fn build(app: &AppHandle, theme: Theme) -> tauri::Result<MenuHandles> {
 
     let clear_colors = item("clear_colors", "このタブの手動の色をすべて外す")?;
     let clear_pattern = item("clear_pattern", "試験パターンの色を外す")?;
+    let color_filter = item("color_filter", "色で絞り込む…")?;
+    let color_filter_off = item("color_filter_off", "色の絞り込みをやめる")?;
     let color = Submenu::with_items(
         app,
         "行の色(&R)",
@@ -115,6 +119,9 @@ pub fn build(app: &AppHandle, theme: Theme) -> tauri::Result<MenuHandles> {
             &clear_colors,
             &separator()?,
             &item("import_pattern", "試験パターン取り込み…")?, &clear_pattern,
+            &separator()?,
+            &color_filter,
+            &color_filter_off,
         ],
     )?;
 
@@ -145,6 +152,8 @@ pub fn build(app: &AppHandle, theme: Theme) -> tauri::Result<MenuHandles> {
         only_priority,
         set_menu,
         clear_colors,
+        color_filter,
+        color_filter_off,
         clear_pattern,
         shown_sets: None,
     })
@@ -168,6 +177,8 @@ pub fn sync(app: &AppHandle, snapshot: &Snapshot) {
     let has_table = snapshot.table.is_some();
     let _ = handles.clear_colors.set_enabled(has_table && snapshot.table.as_ref().is_some_and(|t| t.has_manual_colors));
     let _ = handles.clear_pattern.set_enabled(snapshot.has_pattern);
+    let _ = handles.color_filter.set_enabled(has_table);
+    let _ = handles.color_filter_off.set_enabled(snapshot.table.as_ref().is_some_and(|t| t.color_filter_on));
 
     let sets: Vec<(String, String, bool)> =
         snapshot.column_sets.iter().map(|s| (s.name.clone(), s.key.clone(), s.checked)).collect();

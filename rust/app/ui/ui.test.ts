@@ -16,6 +16,7 @@ import {
   nextNumberedName,
   showColumnName,
   startPath,
+  toggleColor,
 } from "./editing";
 import { commandOf, commandOfMenu, type KeyLike, menuKeyOf } from "./keys";
 import { estimateWidth, formatCount, headerHeight, needsTooltip, rowHeight, scaleWidths, textColorFor } from "./layout";
@@ -346,5 +347,19 @@ describe("ダイアログの決まり", () => {
     expect(addHiddenColumn(list, "a")[1].shown).toBe(false);
     expect(addHiddenColumn(list, "new").at(-1)).toEqual({ name: "new", shown: false, missing: false });
     expect(addHiddenColumn(list, "  ")).toBe(list);
+  });
+
+  it("色の絞り込みの一覧で色を押す", () => {
+    const none = [
+      { color: "#ff0000", checked: false },
+      { color: "", checked: false },
+    ];
+    expect(toggleColor(none, "")).toEqual([""]); // 絞り込んでいなければその色だけ
+    const red = [
+      { color: "#ff0000", checked: true },
+      { color: "", checked: false },
+    ];
+    expect(toggleColor(red, "")).toEqual(["#ff0000", ""]);
+    expect(toggleColor(red, "#ff0000")).toBeNull(); // 全部外したらやめる
   });
 });

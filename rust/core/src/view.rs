@@ -103,6 +103,28 @@ pub struct ActiveAux {
 /// 除外する列名（変化フィルタ・強調）。None ならオフ。
 pub type Excluded = Option<BTreeSet<String>>;
 
+/// 色の絞り込み。残す色（小文字の "#rrggbb"。"" は色のない行）。None ならオフ。
+pub type ColorFilter = Option<BTreeSet<String>>;
+
+/// 色の絞り込みの一覧の 1 行（今の表にある色と、その行数）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColorCount {
+    /// 小文字の "#rrggbb"。"" は色のない行
+    pub color: String,
+    /// 色の付き方（色のルールの名前・「手動」・「試験パターン」を「・」でつなげたもの。色なしは「色なし」）
+    pub label: String,
+    /// 色以外の絞り込み（変化した行だけ）のあとの、その色の行の数
+    pub count: usize,
+    /// 今残している色か
+    pub checked: bool,
+}
+
+/// 色の比べ方（大文字小文字を区別しない）。
+pub fn color_key(color: &str) -> String {
+    color.trim().to_ascii_lowercase()
+}
+
 /// 範囲（表示上の行・列。両端を含む）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CellRange {
@@ -125,12 +147,21 @@ pub struct TableView {
     pub change_excluded: Excluded,
     /// 変化したセルの強調（行は減らさない）
     pub highlight_excluded: Excluded,
+    /// 色の絞り込み（残す色）
+    color_filter: ColorFilter,
+    /// 色以外の絞り込みのあとの行（元の行番号。補助の行は含まない）
+    base_rows: Vec<usize>,
+    /// base_rows の色ごとの行数
+    color_counts: Vec<ColorCount>,
     aux: Option<ActiveAux>,
     columns: Vec<isize>,
     rows: Vec<isize>,
     /// 比べている元の列番号（目立たせる列）
     change_columns: HashSet<usize>,
-    rule_colors: Vec<Option<String>>,
+    /// 行ごとに当たった色のルール（rules の番号）
+    rule_hits: Vec<Option<usize>>,
+    /// 色のルールの（名前, 色）
+    rules: Vec<(String, String)>,
     /// 手でつけた色（元の行番号 → 色）。ルールの色・試験パターンの色より優先
     manual_colors: HashMap<usize, String>,
     /// 中身が変わるたびに増やす（画面はこれが変わったら覚えたセルを捨てる）
@@ -151,11 +182,15 @@ impl TableView {
             filter_text: String::new(),
             change_excluded: None,
             highlight_excluded: None,
+            color_filter: None,
+            base_rows: vec![],
+            color_counts: vec![],
             aux: None,
             columns: vec![],
             rows: vec![],
             change_columns: HashSet::new(),
-            rule_colors: vec![],
+            rule_hits: vec![],
+            rules: vec![],
             manual_colors: HashMap::new(),
             pattern_rows: HashMap::new(),
             flags: (0..column_count).map(|_| OnceLock::new()).collect(),
@@ -224,8 +259,29 @@ impl TableView {
 
     pub fn set_rules(&mut self, rules: &[ColorRule]) {
         self.version += 1;
-        self.rule_colors =
-            evaluate_rules(&self.data, rules).into_iter().map(|found| found.map(|i| rules[i].color.clone())).collect();
+        self.rule_hits = evaluate_rules(&self.data, rules);
+        self.rules = rules.iter().map(|r| (r.name.clone(), r.color.clone())).collect();
+        self.apply_colors();
+    }
+
+    pub fn color_filter(&self) -> &ColorFilter {
+        &self.color_filter
+    }
+
+    /// 色の絞り込みを変える（None でオフ）。
+    pub fn set_color_filter(&mut self, filter: ColorFilter) {
+        let filter = filter.map(|colors| colors.iter().map(|c| if c.is_empty() { String::new() } else { color_key(c) }).collect());
+        if filter == self.color_filter {
+            return;
+        }
+        self.version += 1;
+        self.color_filter = filter;
+        self.apply_colors();
+    }
+
+    /// 色以外の絞り込みのあとの、色ごとの行数（出てきた順。色のない行は最後。残している色で今はない色も 0 行で出す）。
+    pub fn color_counts(&self) -> &[ColorCount] {
+        &self.color_counts
     }
 
     pub fn set_names(&mut self, names: Arc<ColumnNames>) {
@@ -240,6 +296,7 @@ impl TableView {
     pub fn set_pattern(&mut self, rows: HashMap<usize, String>) {
         self.version += 1;
         self.pattern_rows = rows;
+        self.apply_colors();
     }
 
     pub fn manual_colors(&self) -> &HashMap<usize, String> {
@@ -249,6 +306,7 @@ impl TableView {
     pub fn set_manual_colors(&mut self, colors: HashMap<usize, String>) {
         self.version += 1;
         self.manual_colors = colors;
+        self.apply_colors();
     }
 
     /// 中身が変わるたびに増える番号。
@@ -367,14 +425,70 @@ impl TableView {
         if let Some(columns) = &columns {
             self.ensure_flags(columns); // 強調で目立たせる印も先に計算しておく
         }
+        self.base_rows = main_rows;
+        self.apply_colors();
+    }
+
+    /// 色ごとの行数を数え直し、色の絞り込みをかけて表示する行を決める（色が変わったときにも呼ぶ）。
+    fn apply_colors(&mut self) {
+        let mut counts: Vec<ColorCount> = Vec::new();
+        let mut index: HashMap<String, usize> = HashMap::new();
+        let mut kept: Vec<usize> = Vec::with_capacity(self.base_rows.len());
+        for &row in &self.base_rows {
+            let (key, source) = match self.source_color(row) {
+                Some((color, source)) => (color_key(color), source),
+                None => (String::new(), "色なし"),
+            };
+            let i = *index.entry(key.clone()).or_insert_with(|| {
+                counts.push(ColorCount { color: key.clone(), label: String::new(), count: 0, checked: false });
+                counts.len() - 1
+            });
+            let entry = &mut counts[i];
+            entry.count += 1;
+            if !entry.label.split('・').any(|l| l == source) {
+                if !entry.label.is_empty() {
+                    entry.label.push('・');
+                }
+                entry.label.push_str(source);
+            }
+            if self.color_filter.as_ref().is_none_or(|f| f.contains(&key)) {
+                kept.push(row);
+            }
+        }
+        // 色のない行は最後に。残している色で今はない色も、外せるように 0 行で出す
+        counts.sort_by_key(|c| c.color.is_empty());
+        if let Some(filter) = &self.color_filter {
+            for color in filter {
+                if !counts.iter().any(|c| &c.color == color) {
+                    let label = if color.is_empty() { "色なし" } else { "今はない色" };
+                    counts.push(ColorCount { color: color.clone(), label: label.into(), count: 0, checked: false });
+                }
+            }
+            for c in &mut counts {
+                c.checked = filter.contains(&c.color);
+            }
+        }
+        self.color_counts = counts;
         match self.active_aux() {
-            None => self.rows = main_rows.into_iter().map(|r| r as isize).collect(),
+            None => self.rows = kept.into_iter().map(|r| r as isize).collect(),
             Some(aux) => {
-                // 補助の行は変化フィルタに関係なくいつも残す。
-                let keep: HashSet<usize> = main_rows.into_iter().collect();
+                // 補助の行は変化フィルタ・色の絞り込みに関係なくいつも残す。
+                let keep: HashSet<usize> = kept.into_iter().collect();
                 self.rows = aux.view.order.iter().copied().filter(|&r| r < 0 || keep.contains(&(r as usize))).collect();
             }
         }
+    }
+
+    /// 元の行 source の色と、その付き方（手で塗った色 ＞ 試験パターンの色 ＞ ルールの色）。
+    fn source_color(&self, source: usize) -> Option<(&str, &str)> {
+        if let Some(color) = self.manual_colors.get(&source) {
+            return Some((color, "手動"));
+        }
+        if let Some(color) = self.pattern_rows.get(&source) {
+            return Some((color, "試験パターン"));
+        }
+        let (name, color) = &self.rules[(*self.rule_hits.get(source)?)?];
+        Some((color, name))
     }
 
     // ---- 表示上の位置と元の位置 ----
@@ -527,12 +641,7 @@ impl TableView {
         if source < 0 {
             return None;
         }
-        let source = source as usize;
-        self.manual_colors
-            .get(&source)
-            .or_else(|| self.pattern_rows.get(&source))
-            .map(String::as_str)
-            .or(self.rule_colors[source].as_deref())
+        self.source_color(source as usize).map(|(color, _)| color)
     }
 
     /// 行の背景色と、その上で読みやすい文字色。
@@ -720,6 +829,53 @@ mod tests {
         assert_eq!(v.row_color(2), Some("#cccccc"));
     }
 
+    fn colors(set: &[&str]) -> ColorFilter {
+        Some(set.iter().map(|s| s.to_string()).collect())
+    }
+
+    fn counts(v: &TableView) -> Vec<(&str, &str, usize, bool)> {
+        v.color_counts().iter().map(|c| (c.color.as_str(), c.label.as_str(), c.count, c.checked)).collect()
+    }
+
+    #[test]
+    fn color_filter_keeps_rows_of_chosen_colors() {
+        let rows: &[&[&str]] =
+            &[&["id", "date", "name", "city"], &["1", "a", "b", "osaka"], &["2", "a", "b", "x"], &["3", "a", "b", "osaka"], &["4", "a", "b", "y"]];
+        let rules = vec![ColorRule {
+            name: "大阪".into(),
+            color: "#CCCCCC".into(),
+            conditions: vec![Condition::new("city", "equals", "osaka", "")],
+            enabled: true,
+        }];
+        let mut v = TableView::new(Data::Single(result(rows)), Arc::new(ColumnNames::default()), &[], false, &rules);
+        v.set_manual_colors(HashMap::from([(1, "#FF0000".into()), (2, "#cccccc".into())]));
+        // 出てきた順。色のない行は最後。同じ色は付き方が違ってもまとめる（大文字小文字も区別しない）
+        assert_eq!(counts(&v), [("#cccccc", "大阪・手動", 2, false), ("#ff0000", "手動", 1, false), ("", "色なし", 1, false)]);
+        assert_eq!(shown_rows(&v), [0, 1, 2, 3]);
+
+        v.set_color_filter(colors(&["#CCCCCC"]));
+        assert_eq!(shown_rows(&v), [0, 2]);
+        assert_eq!(counts(&v)[0], ("#cccccc", "大阪・手動", 2, true));
+        v.set_color_filter(colors(&["#ff0000", ""]));
+        assert_eq!(shown_rows(&v), [1, 3]);
+
+        // 色が変われば行も選び直す。残している色がなくなっても 0 行で一覧に残す
+        v.set_manual_colors(HashMap::new());
+        assert_eq!(shown_rows(&v), [1, 3]);
+        assert_eq!(counts(&v), [("#cccccc", "大阪", 2, false), ("", "色なし", 2, true), ("#ff0000", "今はない色", 0, true)]);
+
+        // 変化した行だけと一緒なら、両方に当てはまる行だけ。数は変化した行だけのあとで数える
+        let rows: &[&[&str]] = &[&["id", "date", "name", "v"], &["1", "a", "b", "1"], &["2", "a", "b", "1"], &["3", "a", "b", "2"]];
+        let mut v = view(rows);
+        v.set_manual_colors(HashMap::from([(1, "#ff0000".into()), (2, "#ff0000".into())]));
+        v.set_view("", set(&[]), None);
+        v.set_color_filter(colors(&["#ff0000"]));
+        assert_eq!(shown_rows(&v), [2]);
+        assert_eq!(counts(&v), [("#ff0000", "手動", 1, true), ("", "色なし", 1, false)]);
+        v.set_color_filter(None);
+        assert_eq!(shown_rows(&v), [0, 2]);
+    }
+
     #[test]
     fn aux_rows_and_columns() {
         let main: &[&[&str]] = &[&["date", "a", "b", "v"], &["1", "x", "y", "10"], &["3", "x", "y", "30"]];
@@ -744,6 +900,8 @@ mod tests {
         assert_eq!((v.visible_row_count(), v.aux_row_count()), (2, 2));
         v.set_view("", set(&[]), None); // 補助の行は変化フィルタに関係なく残す
         assert_eq!(v.aux_row_count(), 2);
+        v.set_color_filter(Some(["#123456".to_string()].into())); // 色の絞り込みでも残す
+        assert_eq!(shown_rows(&v), [!0, !1]);
     }
 
     #[test]

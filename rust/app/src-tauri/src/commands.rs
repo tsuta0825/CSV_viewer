@@ -77,6 +77,10 @@ pub enum Action {
     SaveColumnSet { name: String },
     ColorRows { rows: Vec<usize>, color: Option<String> },
     ClearManualColors,
+    /// 残す色（None で色の絞り込みをやめる。"" は色のない行）
+    SetColorFilter { colors: Option<Vec<String>> },
+    /// 表示上の行の色の行だけにする
+    ColorFilterFromRows { rows: Vec<usize> },
     SetAuxInsert { on: bool },
     SetCombined { on: bool },
     CancelCombine,
@@ -127,6 +131,8 @@ fn apply(session: &mut Session, action: Action) -> Option<usize> {
         Action::SaveColumnSet { name } => session.save_column_set(&name),
         Action::ColorRows { rows, color } => session.color_rows(&rows, color.as_deref()),
         Action::ClearManualColors => session.clear_manual_colors(),
+        Action::SetColorFilter { colors } => session.set_color_filter(colors),
+        Action::ColorFilterFromRows { rows } => session.color_filter_from_rows(&rows),
         Action::SetAuxInsert { on } => session.set_aux_insert(on),
         Action::SetCombined { on } => session.set_combined(on),
         Action::CancelCombine => session.cancel_combine(),

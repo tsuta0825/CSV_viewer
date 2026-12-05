@@ -40,6 +40,18 @@ export interface TableInfo {
   combined: boolean;
   hasManualColors: boolean;
   filterText: string;
+  /** 色の絞り込みの一覧（今の表にある色と行数。色のない行は最後） */
+  colors: ColorCount[];
+  colorFilterOn: boolean;
+}
+
+export interface ColorCount {
+  /** 小文字の "#rrggbb"。"" は色のない行 */
+  color: string;
+  /** 色の付き方（色のルールの名前・手動・試験パターン） */
+  label: string;
+  count: number;
+  checked: boolean;
 }
 
 export interface SetItem {
@@ -119,6 +131,8 @@ export type Action =
   | { kind: "saveColumnSet"; name: string }
   | { kind: "colorRows"; rows: number[]; color: string | null }
   | { kind: "clearManualColors" }
+  | { kind: "setColorFilter"; colors: string[] | null }
+  | { kind: "colorFilterFromRows"; rows: number[] }
   | { kind: "setAuxInsert"; on: boolean }
   | { kind: "setCombined"; on: boolean }
   | { kind: "cancelCombine" }

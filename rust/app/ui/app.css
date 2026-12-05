@@ -112,6 +112,63 @@ body[data-theme="dark"] {
   background: var(--pressed);
   border-color: var(--accent);
 }
+/* 色の絞り込み */
+.color-filter {
+  position: relative;
+}
+.color-chip {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 2px;
+  vertical-align: -1px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+}
+.color-chip.none {
+  background: var(--bg);
+}
+.color-list {
+  position: absolute;
+  top: calc(100% + 2px);
+  left: 0;
+  z-index: 20;
+  min-width: 240px;
+  max-height: 60vh;
+  overflow-y: auto;
+  padding: 4px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.25);
+}
+.color-list .all {
+  width: 100%;
+  text-align: left;
+  margin-bottom: 2px;
+}
+.color-list .empty {
+  padding: 4px 8px;
+  color: var(--muted);
+}
+.color-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border-radius: 2px;
+  white-space: nowrap;
+}
+.color-item:hover {
+  background: var(--button-hover);
+}
+.color-item .name {
+  flex: 1;
+}
+.color-item .count {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
 .tool:disabled,
 .button:disabled {
   opacity: 0.45;
