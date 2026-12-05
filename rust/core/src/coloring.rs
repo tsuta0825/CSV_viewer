@@ -11,6 +11,7 @@ use crate::text::{casefold, is_blank, py_strip, to_number};
 /// (演算子, 表示名, 値の数)
 pub const OPERATORS: &[(&str, &str, usize)] = &[
     ("equals", "と等しい", 1),
+    ("not_equals", "と等しくない", 1), // Rust 版だけ（Python 版はこの条件を読み飛ばす）
     ("contains", "を含む", 1),
     ("startswith", "で始まる", 1),
     ("empty", "が空欄", 0),
@@ -78,6 +79,7 @@ enum Predicate {
     Empty(usize),
     NotEmpty(usize),
     Equals(usize, String),
+    NotEquals(usize, String),
     Contains(usize, String),
     StartsWith(usize, String),
     Number(usize, NumberTest),
@@ -104,6 +106,7 @@ impl Predicate {
         let text = casefold(py_strip(&condition.value));
         match op {
             "equals" => return Some(Self::Equals(index, text)),
+            "not_equals" => return Some(Self::NotEquals(index, text)),
             "contains" => return Some(Self::Contains(index, text)),
             "startswith" => return Some(Self::StartsWith(index, text)),
             _ => {}
@@ -130,6 +133,7 @@ impl Predicate {
             Self::Empty(i) => is_blank(table.cell(row, *i)),
             Self::NotEmpty(i) => !is_blank(table.cell(row, *i)),
             Self::Equals(i, text) => casefold(py_strip(table.cell(row, *i))) == *text,
+            Self::NotEquals(i, text) => casefold(py_strip(table.cell(row, *i))) != *text,
             Self::Contains(i, text) => casefold(table.cell(row, *i)).contains(text.as_str()),
             Self::StartsWith(i, text) => casefold(py_strip(table.cell(row, *i))).starts_with(text.as_str()),
             Self::Number(i, test) => {
@@ -238,6 +242,10 @@ mod tests {
     #[test]
     fn string_operators_case_insensitive() {
         assert_eq!(one("#a", "都市", "equals", " 大阪 ", ""), expect([A, None, A, None]));
+        // 等しくない: equals のちょうど反対（空欄の行も当てはまる）
+        assert_eq!(one("#a", "都市", "not_equals", " 大阪 ", ""), expect([None, A, None, A]));
+        assert_eq!(one("#a", "メモ", "not_equals", "", ""), expect([None, A, A, None]));
+        assert_eq!(Condition::new("都市", "not_equals", "大阪", "").describe(), "都市 が 大阪 と等しくない");
         assert_eq!(one("#a", "メモ", "contains", "vip", ""), expect([None, None, A, None]));
         assert_eq!(one("#a", "都市", "startswith", "os", ""), expect([None, None, None, A]));
         assert_eq!(one("#a", "メモ", "empty", "", ""), expect([A, None, None, A]));
