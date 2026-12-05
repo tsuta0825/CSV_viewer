@@ -227,6 +227,7 @@ pub async fn get_tile(
         let view = view.read().unwrap();
         let rows = row.min(view.row_count())..(row + rows).min(view.row_count());
         let columns = column.min(view.column_count())..(column + columns).min(view.column_count());
+        view.ensure_numeric(columns.clone()); // はじめて出す列は、右寄せにするかを並列に調べておく
         let size = rows.len() * columns.len();
         let (mut cells, mut flags) = (Vec::with_capacity(size), Vec::with_capacity(size));
         for r in rows.clone() {

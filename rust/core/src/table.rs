@@ -66,6 +66,16 @@ impl Table {
         self.row_count
     }
 
+    /// 列 column のセルを上から順に（行の位置の計算を省いて直接引く）。
+    pub fn column_cells(&self, column: usize) -> impl Iterator<Item = &str> + '_ {
+        let width = self.columns.len();
+        (0..self.row_count).map(move |row| {
+            let index = row * width + column;
+            let start = if index == 0 { 0 } else { self.ends[index - 1] as usize };
+            &self.text[start..self.ends[index] as usize]
+        })
+    }
+
     pub fn cell(&self, row: usize, column: usize) -> &str {
         let index = row * self.columns.len() + column;
         let end = self.ends[index] as usize;
@@ -92,19 +102,7 @@ pub trait Grid {
 
     /// 空欄以外の値がすべて数値として読める列なら true（空欄だけの列は false）。
     fn is_numeric(&self, column: usize) -> bool {
-        let mut seen: HashSet<&str> = HashSet::new();
-        let mut any_value = false;
-        for row in 0..self.row_count() {
-            let cell = self.cell(row, column);
-            if !seen.insert(cell) || is_blank(cell) {
-                continue;
-            }
-            any_value = true;
-            if to_number(cell).is_none() {
-                return false;
-            }
-        }
-        any_value
+        numeric_scan((0..self.row_count()).map(|row| self.cell(row, column))) == Some(true)
     }
 
     /// 列 column の、行ごとの「すぐ上の行から値が変わったか」の印（1 なら変わった。先頭の行は 0）。
@@ -192,13 +190,27 @@ impl Grid for Table {
 
     /// 既定のものと同じ結果。セルの位置を直接引く（行の位置の計算を省く）。
     fn changed_flags(&self, column: usize) -> Vec<u8> {
-        let width = self.columns.len();
-        change_flags_of((0..self.row_count).map(|row| {
-            let index = row * width + column;
-            let start = if index == 0 { 0 } else { self.ends[index - 1] as usize };
-            &self.text[start..self.ends[index] as usize]
-        }))
+        change_flags_of(self.column_cells(column))
     }
+
+    fn is_numeric(&self, column: usize) -> bool {
+        numeric_scan(self.column_cells(column)) == Some(true)
+    }
+}
+
+/// 列のセルを上から見て、空欄以外がすべて数値として読めれば Some(空欄以外があったか)、
+/// 読めない値があれば None。一度見た値は読み直さない。
+pub fn numeric_scan<'a>(cells: impl Iterator<Item = &'a str>) -> Option<bool> {
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut any_value = false;
+    for cell in cells {
+        if !seen.insert(cell) || is_blank(cell) {
+            continue;
+        }
+        any_value = true;
+        to_number(cell)?;
+    }
+    Some(any_value)
 }
 
 /// 列ごとの変化の印から、どれかの列が上の行から変わった行なら true の印にする。先頭の行はいつも true。

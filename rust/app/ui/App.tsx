@@ -945,7 +945,12 @@ export function App() {
               s !== null &&
               !s.combining &&
               (s.table === null ||
-                (current !== null && current.key === s.table.key && !current.cache.busy && loadingCells.current === 0));
+                (current !== null &&
+                  current.key === s.table.key &&
+                  // 表はあるのにまだ 1 枚も届いていなければ、表がまだ描かれていない
+                  (current.cache.loadedTiles > 0 || s.table.rowCount === 0 || s.table.columns.length === 0) &&
+                  !current.cache.busy &&
+                  loadingCells.current === 0));
             if ((!ready || frames < 1) && frames < 20000) check();
             else resolve();
           });

@@ -66,6 +66,31 @@ impl Grid for Data {
             Data::Combined(t) => t.changed_flags(column),
         }
     }
+
+    fn is_numeric(&self, column: usize) -> bool {
+        match self {
+            Data::Single(r) => r.table.is_numeric(column),
+            Data::Combined(t) => t.is_numeric(column),
+        }
+    }
+}
+
+/// items のそれぞれに work を、CPU の数までの糸で手分けして呼ぶ（空なら何もしない）。
+fn in_parallel(items: &[usize], work: impl Fn(usize) + Sync) {
+    if items.is_empty() {
+        return;
+    }
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(items.len());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(&item) = items.get(i) else { break };
+                work(item);
+            });
+        }
+    });
 }
 
 /// 差し込む補助 CSV（problem があれば差し込まない）。
@@ -275,19 +300,19 @@ impl TableView {
     /// 列ごとの変化の印（はじめて使うときに計算して覚える）。足りない列はまとめて並列に計算する。
     fn ensure_flags(&self, columns: &[usize]) {
         let missing: Vec<usize> = columns.iter().copied().filter(|&c| self.flags[c].get().is_none()).collect();
-        if missing.is_empty() {
-            return;
-        }
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(missing.len());
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        std::thread::scope(|scope| {
-            for _ in 0..threads {
-                scope.spawn(|| loop {
-                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some(&column) = missing.get(i) else { break };
-                    let _ = self.flags[column].set(self.data.changed_flags(column));
-                });
-            }
+        in_parallel(&missing, |column| {
+            let _ = self.flags[column].set(self.data.changed_flags(column));
+        });
+    }
+
+    /// 表示上の列 view_columns の「数値の列か」を、まだなら並列に調べて覚える（タイルを作る前に呼ぶ）。
+    pub fn ensure_numeric(&self, view_columns: std::ops::Range<usize>) {
+        let missing: Vec<usize> = view_columns
+            .filter_map(|c| usize::try_from(*self.columns.get(c)?).ok())
+            .filter(|&c| self.numeric[c].get().is_none())
+            .collect();
+        in_parallel(&missing, |column| {
+            let _ = self.numeric[column].set(self.data.is_numeric(column));
         });
     }
 

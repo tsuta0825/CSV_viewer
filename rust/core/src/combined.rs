@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::loader::{delimiter_name, load_csv, CsvFileEntry, LoadResult};
-use crate::table::{duplicate_name_warning, values_differ, Grid};
+use crate::table::{duplicate_name_warning, numeric_scan, values_differ, Grid};
 
 /// つなげた表の中の 1 ファイル分。
 #[derive(Debug, Clone)]
@@ -89,6 +89,20 @@ impl Grid for CombinedTable {
             Some(source) => part.result.table.cell(local, source),
             None => "",
         }
+    }
+
+    /// ファイルごとに調べる（そのファイルにない列は空欄なので数えない）。
+    fn is_numeric(&self, column: usize) -> bool {
+        let mut any_value = false;
+        for part in &self.parts {
+            if let Some(source) = part.source[column] {
+                match numeric_scan(part.result.table.column_cells(source)) {
+                    None => return false,
+                    Some(any) => any_value |= any,
+                }
+            }
+        }
+        any_value
     }
 
     /// ファイルの中はファイルごとに計算し、ファイルの境目の行だけ前のファイルの最後の行と比べる。
@@ -303,6 +317,27 @@ mod tests {
             assert_eq!(table.changed_flags(column), expected, "column {column}");
         }
         assert_eq!(table.locate(2), (2, 0)); // 行のないファイルは飛ばす
+    }
+
+    #[test]
+    fn is_numeric_matches_cell_by_cell_check() {
+        let table = combine_results(vec![
+            (entry(1), result(&[&["a", "b", "c"], &["1", "x", ""], &["1,000", "2", ""]])),
+            (entry(2), result(&[&["a"]])),
+            (entry(3), result(&[&["b", "a", "d"], &["3", "1000", " "], &["3", "y", ""]])),
+            (entry(4), result(&[&["c", "e"], &["", "5"], &["", "5"]])),
+        ]);
+        for column in 0..table.column_count() {
+            let values: Vec<&str> = (0..table.row_count())
+                .map(|row| table.cell(row, column))
+                .filter(|cell| !crate::text::is_blank(cell))
+                .collect();
+            let expected = !values.is_empty() && values.iter().all(|v| crate::text::to_number(v).is_some());
+            assert_eq!(table.is_numeric(column), expected, "column {}", table.columns()[column]);
+        }
+        // a は y があるので数値でない。b は x があるので数値でない。c・d は空欄だけ。e は数値
+        let numeric: Vec<bool> = (0..table.column_count()).map(|c| table.is_numeric(c)).collect();
+        assert_eq!(numeric, [false, false, false, false, true]);
     }
 
     #[test]

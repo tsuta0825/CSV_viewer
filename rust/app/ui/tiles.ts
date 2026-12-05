@@ -131,6 +131,11 @@ export class TileCache {
 
   /** 表を替えたら呼ぶ（もう取りに行かない。届いた分は、次の版が届くまでの代わりに使うことがある）。 */
   /** 取りに行っているタイルがあるか、まだ前の版の中身を出している */
+  /** 届いたタイルの数（計測で「まだ 1 枚も描いていない」を見分ける） */
+  get loadedTiles(): number {
+    return this.tiles.size;
+  }
+
   get busy(): boolean {
     return this.pending.size > 0 || this.previous !== null;
   }
