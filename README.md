@@ -12,6 +12,7 @@ uv run pytest                            # テスト
 uv run python scripts/make_samples.py    # 動作確認用の samples\ を作る（800 列。列名は英数字、日本語名は samples\OutputWrapper.c）
 uv run python scripts/make_samples.py --cols 50 --rows 2000 --big-rows 100000   # 列数・行数を変える例
 .\scripts\build_exe.ps1                  # dist\csv_viewer.exe を作る
+.\scripts\build_rust_exe.ps1             # Rust 版の dist\rust\csv_viewer.exe を作る（先にテスト。-SkipTests で飛ばす。要 Rust と Node.js）
 ```
 
 ## 画面の構成
