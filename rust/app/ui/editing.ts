@@ -116,10 +116,10 @@ export function describeCondition(condition: Condition, operators: Operator[]): 
   }
 }
 
-/** ルールの説明（条件を「 かつ 」でつなぐ）。 */
+/** ルールの説明（条件を「 かつ 」、どれかを満たすルールなら「 または 」でつなぐ）。 */
 export function describeRule(rule: ColorRule, operators: Operator[]): string {
   if (rule.conditions.length === 0) return "（条件なし）";
-  return rule.conditions.map((c) => describeCondition(c, operators)).join(" かつ ");
+  return rule.conditions.map((c) => describeCondition(c, operators)).join(rule.match_any ? " または " : " かつ ");
 }
 
 export function newCondition(column: string): Condition {
@@ -133,6 +133,7 @@ export function newRule(rules: ColorRule[], columns: string[]): ColorRule {
     color: DEFAULT_RULE_COLOR,
     conditions: [newCondition(columns[0] ?? "")],
     enabled: true,
+    match_any: false,
   };
 }
 

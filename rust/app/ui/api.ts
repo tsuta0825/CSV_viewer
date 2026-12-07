@@ -178,6 +178,8 @@ export interface ColorRule {
   color: string;
   conditions: Condition[];
   enabled: boolean;
+  /** true なら条件のどれかを満たす行（OR）、false ならすべてを満たす行（AND） */
+  match_any: boolean;
 }
 
 export interface Operator {

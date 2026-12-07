@@ -1783,6 +1783,7 @@ mod tests {
             color: "#ffcc00".into(),
             conditions: vec![Condition::new("city", "equals", "osaka", "")],
             enabled: true,
+            match_any: false,
         };
         s.set_color_rules(&[rule]);
         assert_eq!((0..3).map(|r| background(&s, r)).collect::<Vec<_>>(), [None, Some("#ffcc00".into()), None]);
@@ -1806,6 +1807,7 @@ mod tests {
             color: "#cccccc".into(),
             conditions: vec![Condition::new("id", "not_empty", "", "")],
             enabled: true,
+            match_any: false,
         };
         s.set_color_rules(&[rule]);
         s.color_rows(&[0, 2], Some("#ff0000"));
@@ -2340,6 +2342,7 @@ mod tests {
             color: "#ff0000".into(),
             conditions: vec![Condition::new("name", "equals", "b", "")],
             enabled: true,
+            match_any: false,
         }]);
         assert!(s.import_test_pattern(&pattern_file("basic.xlsm")));
         assert_eq!(s.settings.values().priority, ["speed", "mode", "12"]);

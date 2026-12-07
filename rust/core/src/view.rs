@@ -818,6 +818,7 @@ mod tests {
             color: "#cccccc".into(),
             conditions: vec![Condition::new("id", "not_empty", "", "")],
             enabled: true,
+            match_any: false,
         }];
         let mut v = TableView::new(Data::Single(result(rows)), Arc::new(ColumnNames::default()), &[], false, &rules);
         v.set_manual_colors(HashMap::from([(0, "#ff0000".into())]));
@@ -846,6 +847,7 @@ mod tests {
             color: "#CCCCCC".into(),
             conditions: vec![Condition::new("city", "equals", "osaka", "")],
             enabled: true,
+            match_any: false,
         }];
         let mut v = TableView::new(Data::Single(result(rows)), Arc::new(ColumnNames::default()), &[], false, &rules);
         v.set_manual_colors(HashMap::from([(1, "#FF0000".into()), (2, "#cccccc".into())]));

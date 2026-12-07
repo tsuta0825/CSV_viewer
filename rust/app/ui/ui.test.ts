@@ -303,6 +303,7 @@ describe("ダイアログの決まり", () => {
       color: "#ffd54f",
       conditions: [{ column: "id", op: "equals", value: "", value2: "" }],
       enabled: true,
+      match_any: false,
     });
     expect(describeRule({ ...rule, conditions: [] }, operators)).toBe("（条件なし）");
     expect(
@@ -318,6 +319,15 @@ describe("ダイアログの決まり", () => {
         operators,
       ),
     ).toBe("a が 1 と等しい かつ b が空欄 かつ c が 1〜5");
+    const any = {
+      ...rule,
+      match_any: true,
+      conditions: [
+        { column: "a", op: "equals", value: "1", value2: "" },
+        { column: "b", op: "empty", value: "", value2: "" },
+      ],
+    };
+    expect(describeRule(any, operators)).toBe("a が 1 と等しい または b が空欄");
   });
 
   it("ファイルを選ぶ最初の場所", () => {

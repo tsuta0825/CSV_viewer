@@ -1,6 +1,7 @@
 //! 行の色分けルール。Python 版の coloring.py に当たる。
 //!
 //! 1 つのルールは複数の条件を持ち、すべてを満たした行（AND）にルールの色をつける。
+//! match_any のルールは、どれか 1 つを満たした行（OR）に色をつける（Rust 版だけ）。
 //! ルールは上にあるものほど優先する。条件の列がないファイルでは、そのルールを使わない。
 
 use crate::table::{find_column, Grid};
@@ -62,6 +63,10 @@ pub struct ColorRule {
     pub color: String,
     pub conditions: Vec<Condition>,
     pub enabled: bool,
+    /// true なら条件のどれかを満たした行（OR）、false ならすべてを満たした行（AND）。
+    /// 設定ファイルでは match = "any"（Python 版はこの項目を読み飛ばすので AND になる）。
+    #[serde(default)]
+    pub match_any: bool,
 }
 
 impl ColorRule {
@@ -69,7 +74,8 @@ impl ColorRule {
         if self.conditions.is_empty() {
             return "（条件なし）".into();
         }
-        self.conditions.iter().map(Condition::describe).collect::<Vec<_>>().join(" かつ ")
+        let joiner = if self.match_any { " または " } else { " かつ " };
+        self.conditions.iter().map(Condition::describe).collect::<Vec<_>>().join(joiner)
     }
 }
 
@@ -155,7 +161,7 @@ impl Predicate {
 ///
 /// 使わないルール: オフのもの、条件がないもの、条件の列がこのファイルにないもの、
 /// 数値の条件で値が数値として読めないもの。
-fn compile_rules(rules: &[ColorRule], columns: &[String]) -> Vec<(usize, Vec<Predicate>)> {
+fn compile_rules(rules: &[ColorRule], columns: &[String]) -> Vec<(usize, bool, Vec<Predicate>)> {
     let mut compiled = Vec::new();
     'rules: for (number, rule) in rules.iter().enumerate() {
         if !rule.enabled || rule.conditions.is_empty() {
@@ -167,7 +173,7 @@ fn compile_rules(rules: &[ColorRule], columns: &[String]) -> Vec<(usize, Vec<Pre
             let Some(predicate) = Predicate::new(index, condition) else { continue 'rules };
             predicates.push(predicate);
         }
-        compiled.push((number, predicates));
+        compiled.push((number, rule.match_any, predicates));
     }
     compiled
 }
@@ -184,8 +190,14 @@ pub fn evaluate_rules<G: Grid + ?Sized>(table: &G, rules: &[ColorRule]) -> Vec<O
         .map(|row| {
             compiled
                 .iter()
-                .find(|(_, predicates)| predicates.iter().all(|p| p.test(table, row)))
-                .map(|(number, _)| *number)
+                .find(|(_, any, predicates)| {
+                    if *any {
+                        predicates.iter().any(|p| p.test(table, row))
+                    } else {
+                        predicates.iter().all(|p| p.test(table, row))
+                    }
+                })
+                .map(|(number, _, _)| *number)
         })
         .collect()
 }
@@ -222,7 +234,7 @@ mod tests {
     }
 
     fn rule(color: &str, conditions: Vec<Condition>, enabled: bool) -> ColorRule {
-        ColorRule { name: color.into(), color: color.into(), conditions, enabled }
+        ColorRule { name: color.into(), color: color.into(), conditions, enabled, match_any: false }
     }
 
     fn colors(rules: &[ColorRule]) -> Vec<Option<String>> {
@@ -268,6 +280,22 @@ mod tests {
             rule("#gray", vec![Condition::new("ID", "not_empty", "", "")], true),
         ];
         assert_eq!(colors(&rules), expect([Some("#red"), Some("#blue"), Some("#blue"), Some("#gray")]));
+    }
+
+    #[test]
+    fn any_rule_matches_one_of_the_conditions() {
+        let conditions = vec![Condition::new("都市", "equals", "東京", ""), Condition::new("ステータス", "equals", "保留", "")];
+        let any = ColorRule { match_any: true, ..rule("#a", conditions.clone(), true) };
+        assert_eq!(colors(&[any.clone()]), expect([None, A, None, A]));
+        assert_eq!(any.describe(), "都市 が 東京 と等しい または ステータス が 保留 と等しい");
+        // AND なら両方を満たす行はない
+        assert_eq!(colors(&[rule("#a", conditions, true)]), expect([None, None, None, None]));
+        // OR でも、ない列の条件があればルールを使わない（AND と同じ決まり）
+        let missing = ColorRule {
+            match_any: true,
+            ..rule("#a", vec![Condition::new("都市", "equals", "東京", ""), Condition::new("ない列", "empty", "", "")], true)
+        };
+        assert_eq!(colors(&[missing]), expect([None, None, None, None]));
     }
 
     #[test]

@@ -1039,7 +1039,7 @@ export function ColorRulesDialog(props: { data: DialogData; onDone: (rules: Colo
   return (
     <Dialog title="色のルール" width={980} height={560} onClose={() => props.onDone(null)}>
       <div className="dialog-label">
-        条件をすべて満たす行（AND）に、ルールの色をつけます。複数のルールに当てはまる行は、一覧で上にあるルールの色になります。ルールは全タブ共通で、条件の列がないファイルでは使いません。手で色をつけた行は、その色が優先されます。
+        条件をすべて満たす行（AND）か、どれか 1 つを満たす行（OR）に、ルールの色をつけます。複数のルールに当てはまる行は、一覧で上にあるルールの色になります。ルールは全タブ共通で、条件の列がないファイルでは使いません。手で色をつけた行は、その色が優先されます。
       </div>
       <datalist id="rule-columns">
         {labels.map((l) => (
@@ -1125,7 +1125,19 @@ export function ColorRulesDialog(props: { data: DialogData; onDone: (rules: Colo
               </Button>
             </div>
           </div>
-          <div>条件（すべて満たす行に色をつける）</div>
+          <div className="match-mode">
+            条件
+            <select
+              className="combo"
+              value={rule?.match_any ? "any" : "all"}
+              disabled={!rule}
+              onChange={(event) => update((r) => ({ ...r, match_any: event.target.value === "any" }))}
+            >
+              <option value="all">すべてを満たす行（かつ）</option>
+              <option value="any">どれか 1 つを満たす行（または）</option>
+            </select>
+            に色をつける
+          </div>
           <div className="conditions">
             {rule?.conditions.map((c) => {
               const count = valueCount(c.op, operators);

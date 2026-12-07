@@ -50,12 +50,14 @@ fn main() {
             color: "#ffd54f".into(),
             conditions: vec![Condition::new("status", "equals", "キャンセル", "")],
             enabled: true,
+            match_any: false,
         },
         ColorRule {
             name: "多い".into(),
             color: "#8e2430".into(),
             conditions: vec![Condition::new("qty", "ge", "40", "")],
             enabled: true,
+            match_any: false,
         },
     ];
     let big = folder.join("OC_100.csv");

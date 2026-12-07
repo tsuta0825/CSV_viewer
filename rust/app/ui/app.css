@@ -545,6 +545,12 @@ body[data-theme="dark"] {
 .rule-editor:disabled {
   opacity: 0.55;
 }
+.match-mode {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .conditions {
   flex: 1;
   min-height: 0;

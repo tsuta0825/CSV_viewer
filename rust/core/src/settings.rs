@@ -237,6 +237,7 @@ fn rules_from_toml(value: Option<&Toml>) -> Vec<ColorRule> {
             color: entry.get("color").map(py_str).unwrap_or_else(|| DEFAULT_RULE_COLOR.into()),
             conditions,
             enabled: entry.get("enabled").is_none_or(truthy),
+            match_any: entry.get("match").map(py_str).is_some_and(|m| m == "any"),
         });
     }
     rules
@@ -251,6 +252,7 @@ pub fn clean_rules(rules: &[ColorRule]) -> Vec<ColorRule> {
             color: rule.color.clone(),
             conditions: rule.conditions.iter().filter(|c| operator_label(&c.op).is_some()).cloned().collect(),
             enabled: rule.enabled,
+            match_any: rule.match_any,
         })
         .collect()
 }
@@ -553,7 +555,8 @@ pub fn values_to_toml(values: &SettingsValues) -> String {
     w.line("");
     let mut rule_comment: Vec<String> = vec![
         "行の色のルール。1 つごとに [[color_rules]] を書き、条件は [[color_rules.conditions]] で 1 つずつ書く".into(),
-        "（条件がすべて当てはまる行に色をつける）。「行の色」→「色のルール…」でも編集できる。".into(),
+        "（条件がすべて当てはまる行に色をつける。match = \"any\" なら、どれかが当てはまる行）。".into(),
+        "「行の色」→「色のルール…」でも編集できる。".into(),
         "test に使えるもの:".into(),
     ];
     rule_comment.extend(OPERATORS.iter().map(|(op, label, _)| format!("  {op}: {label}")));
@@ -564,6 +567,9 @@ pub fn values_to_toml(values: &SettingsValues) -> String {
         w.item("name", toml_string(&rule.name), NONE);
         w.item("color", toml_string(&rule.color), NONE);
         w.item("enabled", bool_text(rule.enabled), NONE);
+        if rule.match_any {
+            w.item("match", toml_string("any"), NONE);
+        }
         for condition in &rule.conditions {
             w.line("  [[color_rules.conditions]]");
             w.line(format!("  column = {}", toml_string(&condition.column)));
@@ -959,12 +965,22 @@ mod tests {
         s.set_column_sets(&[ColumnSet::new("請求", &["金額", "請求日"]), ColumnSet::new("空", &[])]);
         s.set_exclude_sets(&[ColumnSet::new("毎回", &["tick"])]);
         s.set_active_exclude_set("毎回");
-        let rules = vec![ColorRule {
-            name: "警報".into(),
-            color: "#ffcc00".into(),
-            conditions: vec![Condition::new("mode", "equals", "ALARM", ""), Condition::new("v", "between", "1", "5")],
-            enabled: true,
-        }];
+        let rules = vec![
+            ColorRule {
+                name: "警報".into(),
+                color: "#ffcc00".into(),
+                conditions: vec![Condition::new("mode", "equals", "ALARM", ""), Condition::new("v", "between", "1", "5")],
+                enabled: true,
+                match_any: false,
+            },
+            ColorRule {
+                name: "どれか".into(),
+                color: "#00ccff".into(),
+                conditions: vec![Condition::new("mode", "equals", "A", ""), Condition::new("mode", "equals", "B", "")],
+                enabled: true,
+                match_any: true,
+            },
+        ];
         s.set_color_rules(&rules);
         let aux = AuxSettings {
             file_name: "ev_#.csv".into(),
@@ -1057,8 +1073,9 @@ column_field = \"abc\"
                     color: "#ff0000".into(),
                     conditions: vec![Condition::new("mode", "equals", "ON", ""), Condition::new("v", "gt", "1.5", "")],
                     enabled: false,
+                    match_any: false,
                 },
-                ColorRule { name: "ルール".into(), color: DEFAULT_RULE_COLOR.into(), conditions: vec![], enabled: true },
+                ColorRule { name: "ルール".into(), color: DEFAULT_RULE_COLOR.into(), conditions: vec![], enabled: true, match_any: false },
             ]
         );
         assert_eq!(v.c_source_spec.column_field, 8); // 数でなければ標準の値
