@@ -87,7 +87,44 @@ pub fn apply_theme<R: Runtime>(window: &WebviewWindow<R>, theme: Theme) {
         Theme::Light => Some(tauri::Theme::Light),
         Theme::Dark => Some(tauri::Theme::Dark),
     });
+    let _ = window.run_on_main_thread(move || set_popup_menu_theme(theme));
 }
+
+/// 開いたメニュー（メニューバーの中身・右クリックのメニュー）の明るさを合わせる。
+///
+/// Windows はこれらをアプリ全体の設定（SetPreferredAppMode）で描く。Tauri は起動時に
+/// 「Windows の設定に合わせる」にするだけなので、そのままだとライト・ダークを選んでも変わらない。
+/// uxtheme.dll の名前のない関数（番号 135 と 136）で、ほかのアプリでもよく使われるやり方。
+#[cfg(windows)]
+fn set_popup_menu_theme(theme: Theme) {
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    type SetPreferredAppMode = unsafe extern "system" fn(i32) -> i32;
+    type FlushMenuThemes = unsafe extern "system" fn();
+    // 0: 既定, 1: Windows の設定に合わせる, 2: いつもダーク, 3: いつもライト
+    let mode = match theme {
+        Theme::Auto => 1,
+        Theme::Dark => 2,
+        Theme::Light => 3,
+    };
+    let name: Vec<u16> = "uxtheme.dll".encode_utf16().chain(Some(0)).collect();
+    // SAFETY: uxtheme.dll は Windows 10 1903 以降、番号 135 が SetPreferredAppMode、136 が FlushMenuThemes。
+    // 見つからない古い Windows では何もしない。
+    unsafe {
+        let module = LoadLibraryW(name.as_ptr());
+        if module.is_null() {
+            return;
+        }
+        if let Some(set) = GetProcAddress(module, 135 as _) {
+            std::mem::transmute::<_, SetPreferredAppMode>(set)(mode);
+        }
+        if let Some(flush) = GetProcAddress(module, 136 as _) {
+            std::mem::transmute::<_, FlushMenuThemes>(flush)();
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn set_popup_menu_theme(_theme: Theme) {}
 
 /// 設定ファイルが外で変わっていたら、どちらを使うか聞く（読み直すなら true）。どの糸からでも呼べる。
 pub fn conflict_asker<R: Runtime>(window: &WebviewWindow<R>) -> Box<dyn FnMut() -> bool + Send> {
