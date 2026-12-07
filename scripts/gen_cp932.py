@@ -1,6 +1,6 @@
 """Python の cp932 の 2 バイト文字の表を、Rust（rust/core/src/cp932.bin）に書き出す。
 
-    uv run python scripts/gen_cp932.py
+    uv run scripts/gen_cp932.py
 
 表は 1 バイト目（0x81〜0x9F・0xE0〜0xFC）ごとに 256 個の 2 バイト目の、変換後の文字（UTF-16 の 1 単位、
 読めなければ 0）。1 バイト目の並び順に、リトルエンディアンの u16 で並べる。

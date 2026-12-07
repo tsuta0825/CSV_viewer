@@ -1,4 +1,4 @@
-//! Rust 版の中身（画面なし）の速さを測る。Python 版の scripts/bench_core.py と同じ手順。
+//! Rust 版の中身（画面なし）の速さを測る。Python 版の bench_core.py（タグ python-final）と同じ手順。
 //!
 //!     cargo run --release -p csv_viewer_core --example bench_core -- [フォルダ] [--repeat 3]
 //!

@@ -1,6 +1,10 @@
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["openpyxl>=3.1.5"]
+# ///
 """動作確認用のサンプル CSV を samples/ に作る。
 
-    uv run python scripts/make_samples.py [--cols 800] [--rows 200] [--big-rows 10000]
+    uv run scripts/make_samples.py [--cols 800] [--rows 200] [--big-rows 10000]
 
 - OC_1〜OC_100（OC_7 と OC_50 は欠番）。列数は --cols（既定 800）
   列名は実際のファイルと同じく英数字。先頭 12 列は id・date・customer…、

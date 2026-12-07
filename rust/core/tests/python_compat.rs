@@ -1,5 +1,5 @@
 //! Python 版と同じ結果になるかを、Python 版で作った正解（tests/fixtures/*.json）と比べて確かめる。
-//! 正解は scripts/make_rust_fixtures.py で作る。
+//! 正解は Python 版の scripts/make_rust_fixtures.py で作った（Python 版は git のタグ python-final に残してある）。
 
 use csv_viewer_core::loader::{decode_bytes, detect_delimiter, parse_text};
 use csv_viewer_core::text::{is_blank, same_value, to_number};

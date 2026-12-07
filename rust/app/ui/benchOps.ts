@@ -1,4 +1,4 @@
-// 計測モード（--bench-ops）: Python 版の scripts/bench_gui.py と同じ操作を順に行い、
+// 計測モード（--bench-ops）: 決まった操作を順に行い（Python 版の bench_gui.py と同じ手順。タグ python-final に残してある）、
 // 操作ごとに「見えているセルが全部描かれるまで」の秒数を 1 行の JSON で記録する。
 import type { Action, Snapshot } from "./api";
 

@@ -1,5 +1,5 @@
 //! 試験パターンの取り込みが Python 版と同じ結果になるか。
-//! xlsm と期待値は scripts/make_pattern_fixtures.py で Python 版（openpyxl）から作った。
+//! xlsm と期待値は Python 版の scripts/make_pattern_fixtures.py で作った（Python 版は git のタグ python-final に残してある）。
 
 use std::path::Path;
 

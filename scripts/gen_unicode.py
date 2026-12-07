@@ -1,4 +1,7 @@
-"""Python の str.isspace / str.isdigit / 10 進の数字（float() が読む数字）の表を Rust に書き出す。"""
+"""Python の str.isspace / str.isdigit / 10 進の数字（float() が読む数字）の表を Rust に書き出す。
+
+    uv run scripts/gen_unicode.py rust/core/src/pyunicode.rs
+"""
 import sys
 import unicodedata
 from pathlib import Path
