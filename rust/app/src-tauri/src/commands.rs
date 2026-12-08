@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
+use csv_viewer_core::sync::{Locked, ReadWrite};
 use csv_viewer_core::coloring::ColorRule;
 use csv_viewer_core::column_sets::ColumnSet;
 use csv_viewer_core::session::{view_key, Session, SettingsChange, SharedView, Snapshot};
@@ -36,7 +37,7 @@ pub struct StartupInfo {
 
 #[tauri::command]
 pub fn startup(app: AppHandle, state: State<AppState>) -> StartupInfo {
-    let mut session = state.session.lock().unwrap();
+    let mut session = state.session.locked();
     let snapshot = session.snapshot();
     crate::menu::sync(&app, &snapshot);
     let values = session.settings.values();
@@ -162,7 +163,7 @@ pub fn settle(app: &AppHandle, session: &mut Session) -> Snapshot {
     if state.settings_reloaded.swap(false, Ordering::Relaxed) {
         session.apply_settings_from_file();
     }
-    for error in std::mem::take(&mut *state.settings_errors.lock().unwrap()) {
+    for error in std::mem::take(&mut *state.settings_errors.locked()) {
         session.notice(&error, 8000);
     }
     crate::combine::follow_up(app, session);
@@ -182,17 +183,17 @@ pub fn publish(app: &AppHandle, session: &mut Session) {
 pub async fn act(action: Action, app: AppHandle) -> Result<ActResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let mut session = state.session.lock().unwrap();
+        let mut session = state.session.locked();
         let row = apply(&mut session, action);
         ActResult { snapshot: settle(&app, &mut session), row }
     })
     .await
-    .map_err(|e| e.to_string())
+    .map_err(crate::crash::task_error)
 }
 
 /// 鍵が今の表と同じならその表。違えば（表が替わった）エラー。
 fn view_of(state: &AppState, key: &str) -> Result<SharedView, String> {
-    let view = state.session.lock().unwrap().current_view().ok_or("表がありません")?;
+    let view = state.session.locked().current_view().ok_or("表がありません")?;
     if view_key(&view) != key {
         return Err("表が替わりました".into());
     }
@@ -230,7 +231,7 @@ pub async fn get_tile(
 ) -> Result<Tile, String> {
     let view = view_of(&state, &key)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let view = view.read().unwrap();
+        let view = view.reading();
         let rows = row.min(view.row_count())..(row + rows).min(view.row_count());
         let columns = column.min(view.column_count())..(column + columns).min(view.column_count());
         view.ensure_numeric(columns.clone()); // はじめて出す列は、右寄せにするかを並列に調べておく
@@ -256,14 +257,14 @@ pub async fn get_tile(
         }
     })
     .await
-    .map_err(|e| e.to_string())
+    .map_err(crate::crash::task_error)
 }
 
 /// 列ごとの、先頭の行でいちばん幅を取りそうな文字列（画面で幅を測って列幅を決める）。
 #[tauri::command]
 pub async fn column_samples(key: String, state: State<'_, AppState>) -> Result<Vec<String>, String> {
     let view = view_of(&state, &key)?;
-    let view = view.read().unwrap();
+    let view = view.reading();
     Ok((0..view.column_count()).map(|c| view.widest_sample(c, WIDTH_SAMPLE_ROWS).to_owned()).collect())
 }
 
@@ -279,28 +280,28 @@ pub async fn copy_region(
     let view = view_of(&state, &key)?;
     let ranges: Vec<CellRange> =
         ranges.into_iter().map(|[top, bottom, left, right]| CellRange { top, bottom, left, right }).collect();
-    let text = tauri::async_runtime::spawn_blocking(move || view.read().unwrap().selected_tsv(&ranges))
+    let text = tauri::async_runtime::spawn_blocking(move || view.reading().selected_tsv(&ranges))
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(crate::crash::task_error)?;
     app.clipboard().write_text(text).map_err(|e| e.to_string())
 }
 
 /// 同じ名前で中身の違う列セットがあれば true（上書きしてよいか聞く）。
 #[tauri::command]
 pub fn set_name_conflicts(name: String, state: State<AppState>) -> bool {
-    state.session.lock().unwrap().set_name_conflicts(&name)
+    state.session.locked().set_name_conflicts(&name)
 }
 
 /// 全部つなげた表で、表示上の行がどのファイルの何行目か（ステータスバーの右に出す）。
 #[tauri::command]
 pub fn location(row: usize, state: State<AppState>) -> String {
-    state.session.lock().unwrap().location(row)
+    state.session.locked().location(row)
 }
 
 /// 列見出しの右クリックのメニューを出す（選んだ項目は "menu" で画面に知らせる）。
 #[tauri::command]
 pub fn popup_header_menu(column: usize, window: tauri::Window, state: State<AppState>) -> Result<(), String> {
-    let items = state.session.lock().unwrap().header_menu(column);
+    let items = state.session.locked().header_menu(column);
     crate::menu::popup(&window, &items).map_err(|e| e.to_string())
 }
 
@@ -313,14 +314,14 @@ pub fn popup_cell_menu(
     window: tauri::Window,
     state: State<AppState>,
 ) -> Result<(), String> {
-    let items = state.session.lock().unwrap().cell_menu(&rows, on_cell, has_selection);
+    let items = state.session.locked().cell_menu(&rows, on_cell, has_selection);
     crate::menu::popup(&window, &items).map_err(|e| e.to_string())
 }
 
 /// 設定ファイルを Windows で関連付けたアプリ（メモ帳など）で開く。
 #[tauri::command]
 pub fn open_settings_file(state: State<AppState>) -> Result<(), String> {
-    let path = state.session.lock().unwrap().settings.path.clone();
+    let path = state.session.locked().settings.path.clone();
     std::process::Command::new("explorer").arg(&path).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
@@ -335,7 +336,7 @@ pub async fn set_theme(theme: String, app: AppHandle) -> Result<(), String> {
 /// 表の文字サイズ（pt）を設定に書く。0 なら標準。
 #[tauri::command]
 pub async fn set_font_size(size: i64, state: State<'_, AppState>) -> Result<(), String> {
-    state.session.lock().unwrap().settings.set_font_size(size);
+    state.session.locked().settings.set_font_size(size);
     Ok(())
 }
 

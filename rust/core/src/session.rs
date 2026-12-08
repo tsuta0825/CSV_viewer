@@ -17,6 +17,7 @@ use crate::combined::CombinedTable;
 use crate::loader::{delimiter_name, describe_file_pattern, DEFAULT_FILE_PATTERN, discover_files, format_count, load_csv, CsvFileEntry, LoadResult};
 use crate::pattern_import::{load_pattern, pattern_rows, seconds_of_text, value_key_text, ImportedPattern, PatternSettings};
 use crate::settings::AppSettings;
+use crate::sync::ReadWrite;
 use crate::table::{duplicate_name_warning, show_column_name, Grid, FIXED_COLUMN_COUNT};
 use crate::text::py_strip;
 use crate::view::{color_key, ActiveAux, ColorCount, ColorFilter, Data, Excluded, TableView};
@@ -27,7 +28,7 @@ pub type SharedView = Arc<RwLock<TableView>>;
 
 /// 表の鍵。表が替わるか中身が変わると変わる（画面はこれが変わったら覚えたセルを捨てる）。
 pub fn view_key(view: &SharedView) -> String {
-    format!("{:p}:{}", Arc::as_ptr(view), view.read().unwrap().version())
+    format!("{:p}:{}", Arc::as_ptr(view), view.reading().version())
 }
 
 /// 列セットのツールチップなどに出す列の並び。
@@ -414,9 +415,9 @@ impl Session {
     fn sync_view(&mut self, view: &SharedView, filter_text: &str, colors: &ColorFilter, tab: Option<usize>) {
         let excluded = self.change_excluded();
         let highlight = self.highlight_excluded();
-        let aux_changed = !self.aux_matches(&view.read().unwrap());
+        let aux_changed = !self.aux_matches(&view.reading());
         let aux = if aux_changed { Some(self.aux_view_for(view, tab)) } else { None };
-        let mut v = view.write().unwrap();
+        let mut v = view.writing();
         if v.filter_text != filter_text || v.change_excluded != excluded || v.highlight_excluded != highlight {
             v.set_view(filter_text, excluded, highlight);
         }
@@ -450,7 +451,7 @@ impl Session {
     pub fn color_filter_from_rows(&mut self, view_rows: &[usize]) {
         let colors = match self.current_view() {
             Some(view) => {
-                let v = view.read().unwrap();
+                let v = view.reading();
                 let colors: BTreeSet<String> = view_rows
                     .iter()
                     .filter(|&&r| r < v.row_count() && !v.is_aux_row(r))
@@ -525,7 +526,7 @@ impl Session {
     /// 除外リストの画面に出す、今の表の列ごとの変化の割合（固定列を除く。表がなければ空）。
     pub fn change_rates(&self) -> Vec<(String, f64)> {
         let Some(view) = self.current_view() else { return vec![] };
-        let view = view.read().unwrap();
+        let view = view.reading();
         let columns = view.data().columns().to_vec();
         let rates = view.change_rates();
         columns.into_iter().zip(rates).skip(FIXED_COLUMN_COUNT).collect()
@@ -544,7 +545,7 @@ impl Session {
     fn apply_columns(&mut self) {
         let names = self.priority();
         for view in self.all_views() {
-            view.write().unwrap().set_priority(&names, self.only_priority_on);
+            view.writing().set_priority(&names, self.only_priority_on);
         }
     }
 
@@ -560,7 +561,7 @@ impl Session {
     pub fn toggle_priority(&mut self, view_column: usize) {
         let Some(view) = self.current_view() else { return };
         let (source, name) = {
-            let v = view.read().unwrap();
+            let v = view.reading();
             if view_column >= v.column_count() {
                 return;
             }
@@ -581,7 +582,7 @@ impl Session {
     /// 列見出しの右クリックのメニュー。
     pub fn header_menu(&self, view_column: usize) -> Vec<MenuEntry> {
         let Some(view) = self.current_view() else { return vec![] };
-        let v = view.read().unwrap();
+        let v = view.reading();
         if view_column >= v.column_count() {
             return vec![];
         }
@@ -618,7 +619,7 @@ impl Session {
             },
         ];
         let Some(view) = self.current_view().filter(|_| on_cell) else { return menu };
-        let v = view.read().unwrap();
+        let v = view.reading();
         menu.push(MenuEntry::Separator);
         let rows: Vec<usize> = rows.iter().copied().filter(|&r| r < v.row_count() && !v.is_aux_row(r)).collect();
         if rows.is_empty() {
@@ -670,7 +671,7 @@ impl Session {
         self.set_priority(&column_set.columns);
         let missing: Vec<String> = match self.current_view() {
             Some(view) => {
-                let view = view.read().unwrap();
+                let view = view.reading();
                 let columns = view.data().columns();
                 column_set.columns.iter().filter(|c| !columns.contains(c)).cloned().collect()
             }
@@ -727,7 +728,7 @@ impl Session {
 
     /// 今の表の列名（列の並びの画面で使う。固定列と残りに分ける）。
     pub fn current_columns(&self) -> Vec<String> {
-        self.current_view().map(|v| v.read().unwrap().data().columns().to_vec()).unwrap_or_default()
+        self.current_view().map(|v| v.reading().data().columns().to_vec()).unwrap_or_default()
     }
 
     // ---- 行の色 ----
@@ -736,7 +737,7 @@ impl Session {
     pub fn color_rows(&mut self, view_rows: &[usize], color: Option<&str>) {
         let Some(view) = self.current_view() else { return };
         let sources: Vec<usize> = {
-            let v = view.read().unwrap();
+            let v = view.reading();
             view_rows.iter().filter(|&&r| r < v.row_count()).map(|&r| v.source_row(r)).filter(|&s| s >= 0).map(|s| s as usize).collect()
         };
         if let Some((table, _)) = self.combined.clone().filter(|_| self.combined_on) {
@@ -747,17 +748,17 @@ impl Session {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| &t.entry.path == path) {
                     set_color(&mut tab.manual_colors, local, color);
                     if let Some(tab_view) = &tab.view {
-                        tab_view.write().unwrap().set_manual_colors(tab.manual_colors.clone());
+                        tab_view.writing().set_manual_colors(tab.manual_colors.clone());
                     }
                 }
             }
             let colors = self.combined_colors(&table);
-            view.write().unwrap().set_manual_colors(colors);
+            view.writing().set_manual_colors(colors);
         } else if let Some(tab) = self.tabs.get_mut(self.tab_index) {
             for source in sources {
                 set_color(&mut tab.manual_colors, source, color);
             }
-            view.write().unwrap().set_manual_colors(tab.manual_colors.clone());
+            view.writing().set_manual_colors(tab.manual_colors.clone());
         }
         if let Some(color) = color {
             self.last_row_color = Some(color.to_owned());
@@ -778,14 +779,14 @@ impl Session {
     pub fn clear_manual_colors(&mut self) {
         let Some(view) = self.current_view() else { return };
         let rows: Vec<usize> = {
-            let v = view.read().unwrap();
+            let v = view.reading();
             (0..v.row_count()).collect()
         };
         if self.showing_combined() {
             self.color_rows(&rows, None);
         } else if let Some(tab) = self.tabs.get_mut(self.tab_index) {
             tab.manual_colors.clear();
-            view.write().unwrap().set_manual_colors(HashMap::new());
+            view.writing().set_manual_colors(HashMap::new());
         }
     }
 
@@ -796,7 +797,7 @@ impl Session {
     pub fn set_color_rules(&mut self, rules: &[ColorRule]) {
         self.settings.set_color_rules(rules);
         for view in self.all_views() {
-            view.write().unwrap().set_rules(rules);
+            view.writing().set_rules(rules);
         }
     }
 
@@ -804,7 +805,7 @@ impl Session {
         self.names = Arc::new(ColumnNames::new(entries.clone()));
         self.settings.set_column_names(entries);
         for view in self.all_views() {
-            view.write().unwrap().set_names(self.names.clone());
+            view.writing().set_names(self.names.clone());
         }
     }
 
@@ -860,7 +861,7 @@ impl Session {
             None => (None, true), // つなげた表にはタブに分けずに全部の行を差し込む
             Some(index) => (self.previous_max_key(index), index + 1 == self.tabs.len()),
         };
-        let v = view.read().unwrap();
+        let v = view.reading();
         let aux_view = build_aux_view(v.data(), &aux, &settings, after.as_deref(), to_end);
         Some(ActiveAux { table: aux, view: aux_view })
     }
@@ -1020,7 +1021,7 @@ impl Session {
 
     pub fn apply_pattern_all(&mut self) {
         for view in self.all_views() {
-            self.apply_pattern(&mut view.write().unwrap());
+            self.apply_pattern(&mut view.writing());
         }
     }
 
@@ -1134,7 +1135,7 @@ impl Session {
     /// つなげた表で、今の行（なければ見えている先頭の行）がどのファイルか。
     fn current_part(&self, row: usize) -> Option<usize> {
         let (table, view) = self.combined.as_ref()?;
-        let view = view.read().unwrap();
+        let view = view.reading();
         // 補助の行なら、その下のメインの行で決める
         let source = (row..view.row_count()).map(|r| view.source_row(r)).find(|&s| s >= 0);
         Some(source.map_or(table.parts.len().saturating_sub(1), |s| table.part_index(s as usize)))
@@ -1143,7 +1144,7 @@ impl Session {
     fn go_to_part(&self, index: usize) -> Option<usize> {
         let (table, view) = self.combined.as_ref()?;
         let start = table.parts[index].start;
-        view.read().unwrap().first_view_row_from(start)
+        view.reading().first_view_row_from(start)
     }
 
     fn step_file(&mut self, step: isize, row: usize) -> Option<usize> {
@@ -1171,7 +1172,7 @@ impl Session {
     /// 全部つなげた表で、表示上の行 row がどのファイルの何行目か（ステータスバーの右に出す）。
     pub fn location(&self, row: usize) -> String {
         let Some((table, view)) = self.combined.as_ref().filter(|_| self.combined_on) else { return String::new() };
-        let view = view.read().unwrap();
+        let view = view.reading();
         if row >= view.row_count() {
             return String::new();
         }
@@ -1214,7 +1215,7 @@ impl Session {
         let rules = self.settings.values().color_rules.clone();
         self.names = Arc::new(ColumnNames::new(self.settings.column_names().to_vec()));
         for view in self.all_views() {
-            let mut v = view.write().unwrap();
+            let mut v = view.writing();
             v.set_rules(&rules);
             v.set_names(self.names.clone());
         }
@@ -1373,7 +1374,7 @@ impl Session {
             .collect();
         let exclude_index = find_by_name(&values.exclude_sets, &values.active_exclude_set).map_or(0, |i| i + 1);
         let table = self.current_view().map(|view| {
-            let v = view.read().unwrap();
+            let v = view.reading();
             let columns = (0..v.column_count())
                 .map(|c| {
                     let (japanese, name) = v.header(c);
@@ -1612,12 +1613,12 @@ mod tests {
 
     fn column_names(s: &Session) -> Vec<String> {
         let view = s.current_view().unwrap();
-        let v = view.read().unwrap();
+        let v = view.reading();
         (0..v.column_count()).map(|c| v.column_name(c).to_owned()).collect()
     }
 
     fn background(s: &Session, row: usize) -> Option<String> {
-        s.current_view().unwrap().read().unwrap().row_color(row).map(str::to_owned)
+        s.current_view().unwrap().reading().row_color(row).map(str::to_owned)
     }
 
     fn strings(items: &[&str]) -> Vec<String> {
@@ -1816,7 +1817,7 @@ mod tests {
             [Some("#ff0000".into()), Some("#cccccc".into()), Some("#ff0000".into())]
         );
         let view = s.current_view().unwrap();
-        assert_eq!(view.read().unwrap().row_colors(0).unwrap().1, "#ffffff"); // 濃い背景には白い文字
+        assert_eq!(view.reading().row_colors(0).unwrap().1, "#ffffff"); // 濃い背景には白い文字
         assert_eq!(s.last_row_color(), Some("#ff0000"));
 
         s.color_rows(&[2], None);
@@ -2032,7 +2033,7 @@ mod tests {
 
     fn shown_rows(s: &Session) -> Vec<isize> {
         let view = s.current_view().unwrap();
-        let v = view.read().unwrap();
+        let v = view.reading();
         (0..v.row_count()).map(|r| v.source_row(r)).collect()
     }
 
@@ -2042,7 +2043,7 @@ mod tests {
 
     fn changed(s: &Session, row: usize, name: &str) -> bool {
         let view = s.current_view().unwrap();
-        let v = view.read().unwrap();
+        let v = view.reading();
         let column = (0..v.column_count()).find(|&c| v.column_name(c) == name).unwrap();
         v.is_changed_cell(row, column)
     }
@@ -2195,7 +2196,7 @@ mod tests {
 
     fn labels(s: &Session) -> Vec<String> {
         let view = s.current_view().unwrap();
-        let v = view.read().unwrap();
+        let v = view.reading();
         (0..v.row_count()).map(|r| v.row_label(r)).collect()
     }
 
@@ -2301,8 +2302,8 @@ mod tests {
         s.set_combined(true);
         combine(&mut s);
         let view = s.current_view().unwrap();
-        assert_eq!(view.read().unwrap().aux_row_count(), 3);
-        let aux_row = (0..view.read().unwrap().row_count()).find(|&r| view.read().unwrap().is_aux_row(r)).unwrap();
+        assert_eq!(view.reading().aux_row_count(), 3);
+        let aux_row = (0..view.reading().row_count()).find(|&r| view.reading().is_aux_row(r)).unwrap();
         assert_eq!(s.location(aux_row), "補助 CSV の行");
     }
 
@@ -2350,7 +2351,7 @@ mod tests {
         let snap = s.snapshot();
         assert_eq!(snap.set_index, -1); // 未保存の並び
         assert!(snap.has_pattern);
-        let rows: BTreeSet<usize> = s.current_view().unwrap().read().unwrap().pattern_rows().keys().copied().collect();
+        let rows: BTreeSet<usize> = s.current_view().unwrap().reading().pattern_rows().keys().copied().collect();
         assert_eq!(rows, BTreeSet::from([1, 2, 3]));
         assert_eq!(
             (0..4).map(|r| background(&s, r)).collect::<Vec<_>>(),
@@ -2361,7 +2362,7 @@ mod tests {
         assert!(status(&mut s).contains("試験パターン: 時刻 2 / 4 個が当てはまる"));
 
         s.clear_test_pattern();
-        assert!(s.current_view().unwrap().read().unwrap().pattern_rows().is_empty());
+        assert!(s.current_view().unwrap().reading().pattern_rows().is_empty());
         assert_eq!(background(&s, 2), None);
         assert!(!s.snapshot().has_pattern);
     }
@@ -2374,7 +2375,7 @@ mod tests {
         assert!(s.import_test_pattern(&pattern_file("basic.xlsm"))); // フォルダを開く前
         assert!(s.snapshot().notices[0].text.contains("フォルダを開くと色をつけます"));
         s.open_folder(&pattern_folder(&dir));
-        let rows: BTreeSet<usize> = s.current_view().unwrap().read().unwrap().pattern_rows().keys().copied().collect();
+        let rows: BTreeSet<usize> = s.current_view().unwrap().reading().pattern_rows().keys().copied().collect();
         assert_eq!(rows, BTreeSet::from([1, 2, 3]));
     }
 

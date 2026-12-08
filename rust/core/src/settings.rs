@@ -120,11 +120,21 @@ fn is_writable_dir(folder: &Path) -> bool {
     std::fs::write(&probe, b"").and_then(|_| std::fs::remove_file(&probe)).is_ok()
 }
 
+/// canonicalize が付ける頭の `\\?\` を外す（`\\?\C:\…` → `C:\…`。画面に出すときに見やすいように）。
+/// ネットワークの場所（`\\?\UNC\…`）はそのまま。
+fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
+    match path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path,
+    }
+}
+
 /// 設定ファイルの場所。exe と同じフォルダに書けなければ %APPDATA%\csv_viewer\。
 pub fn default_settings_path() -> PathBuf {
     let base = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.canonicalize().ok())
+        .map(without_verbatim_prefix)
         .and_then(|exe| exe.parent().map(Path::to_owned))
         .unwrap_or_else(|| PathBuf::from("."));
     let path = base.join(SETTINGS_FILE_NAME);
@@ -1206,5 +1216,13 @@ mod toml_error_tests {
         let error = parse_toml("a = 1\n[display\nx = 2\n".as_bytes()).unwrap_err();
         assert!(!error.contains('\n'), "{error}");
         assert!(error.ends_with("(at line 2, column 9)"), "{error}");
+    }
+
+    #[test]
+    fn verbatim_prefix_is_removed_from_drive_paths() {
+        let strip = |s: &str| super::without_verbatim_prefix(s.into()).to_string_lossy().into_owned();
+        assert_eq!(strip(r"\\?\C:\tools\csv_viewer.exe"), r"C:\tools\csv_viewer.exe");
+        assert_eq!(strip(r"\\?\UNC\server\share\a.exe"), r"\\?\UNC\server\share\a.exe");
+        assert_eq!(strip(r"C:\tools\a.exe"), r"C:\tools\a.exe");
     }
 }

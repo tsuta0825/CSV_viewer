@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use csv_viewer_core::sync::Locked;
 use csv_viewer_core::aux_csv::{check_aux_file_name, AuxSettings};
 use csv_viewer_core::coloring::{ColorRule, OPERATORS};
 use csv_viewer_core::column_names::{diff_counts, load_c_source, load_names_csv, save_names_csv, CSourceSpec, Entry};
@@ -64,7 +65,7 @@ pub struct DialogData {
 pub async fn dialog_data(settings: bool, app: AppHandle) -> Result<DialogData, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let mut session = state.session.lock().unwrap();
+        let mut session = state.session.locked();
         let aux_columns = if settings { session.aux_columns_for_settings() } else { None };
         let columns = session.current_columns();
         let values = session.settings.values().clone();
@@ -128,7 +129,7 @@ pub struct RateRow {
 pub async fn change_rates(app: AppHandle) -> Result<Vec<RateRow>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let rates = state.session.lock().unwrap().change_rates();
+        let rates = state.session.locked().change_rates();
         rates
             .into_iter()
             .enumerate()

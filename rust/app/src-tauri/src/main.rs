@@ -5,6 +5,7 @@
 //! 画面には状態の写し（Snapshot）と、見えている辺りのセルだけを渡す。
 
 mod combine;
+mod crash;
 mod commands;
 mod dialogs;
 mod menu;
@@ -13,6 +14,7 @@ mod window;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use csv_viewer_core::sync::Locked;
 use csv_viewer_core::session::Session;
 use csv_viewer_core::settings::{AppSettings, WindowGeometry};
 use tauri::Manager;
@@ -39,7 +41,7 @@ impl AppState {
         let reloaded = settings_reloaded.clone();
         settings.on_reloaded = Some(Box::new(move || reloaded.store(true, Ordering::Relaxed)));
         let errors = settings_errors.clone();
-        settings.on_error = Some(Box::new(move |text| errors.lock().unwrap().push(text)));
+        settings.on_error = Some(Box::new(move |text| errors.locked().push(text)));
         Self {
             session: Mutex::new(Session::new(settings)),
             combine_cancel: Mutex::new(None),
@@ -52,6 +54,7 @@ impl AppState {
 }
 
 fn main() {
+    crash::install();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -60,12 +63,12 @@ fn main() {
             let state = app.state::<AppState>();
             let main = app.get_webview_window("main").expect("main の窓");
             let theme = {
-                let mut session = state.session.lock().unwrap();
+                let mut session = state.session.locked();
                 session.settings.on_conflict = Some(window::conflict_asker(&main));
                 session.settings.values().theme
             };
             let handles = menu::build(app.handle(), theme)?;
-            *state.menu.lock().unwrap() = Some(handles);
+            *state.menu.locked() = Some(handles);
             window::restore(&main, &state);
             window::apply_theme(&main, theme);
             main.show()?;

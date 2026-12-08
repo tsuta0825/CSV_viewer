@@ -4,6 +4,7 @@
 //! 項目を選ぶと、テーマのほかは "menu" で項目の id を画面に知らせ、画面が act を呼ぶ。
 //! 印（チェック）と押せるかどうかは、操作のたびに Snapshot に合わせる（sync）。
 
+use csv_viewer_core::sync::Locked;
 use csv_viewer_core::session::{MenuEntry, Snapshot};
 use csv_viewer_core::settings::Theme;
 use tauri::image::Image;
@@ -162,7 +163,7 @@ pub fn build(app: &AppHandle, theme: Theme) -> tauri::Result<MenuHandles> {
 /// 印と押せるかどうかを今の状態に合わせる。
 pub fn sync(app: &AppHandle, snapshot: &Snapshot) {
     let state = app.state::<AppState>();
-    let mut guard = state.menu.lock().unwrap();
+    let mut guard = state.menu.locked();
     let Some(handles) = guard.as_mut() else { return };
     let _ = handles.reload.set_enabled(snapshot.folder.is_some());
     let _ = handles.columns.set_enabled(snapshot.table.is_some());
@@ -236,7 +237,7 @@ pub fn popup(window: &Window, entries: &[MenuEntry]) -> tauri::Result<()> {
         return Ok(());
     }
     let app = window.app_handle();
-    let last_color = app.state::<AppState>().session.lock().unwrap().last_row_color().map(str::to_owned);
+    let last_color = app.state::<AppState>().session.locked().last_row_color().map(str::to_owned);
     let mut items: Vec<Box<dyn IsMenuItem<Wry>>> = vec![];
     for (i, entry) in entries.iter().enumerate() {
         match entry {
@@ -261,8 +262,8 @@ pub fn popup(window: &Window, entries: &[MenuEntry]) -> tauri::Result<()> {
 /// テーマを選ぶ。設定に書き、メニューの印・窓の色・画面に知らせる。
 pub fn choose_theme(app: &AppHandle, theme: Theme) {
     let state = app.state::<AppState>();
-    state.session.lock().unwrap().settings.set_theme(theme);
-    if let Some(handles) = state.menu.lock().unwrap().as_ref() {
+    state.session.locked().settings.set_theme(theme);
+    if let Some(handles) = state.menu.locked().as_ref() {
         for (value, item) in &handles.themes {
             let _ = item.set_checked(*value == theme);
         }

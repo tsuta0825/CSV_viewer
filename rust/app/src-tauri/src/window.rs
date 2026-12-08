@@ -2,6 +2,7 @@
 //!
 //! 設定の位置と大きさは Python 版（Qt の geometry）と同じく、枠を除いた中身の部分の論理座標。
 
+use csv_viewer_core::sync::Locked;
 use csv_viewer_core::settings::{Theme, WindowGeometry};
 use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, Runtime, WebviewWindow, Window, WindowEvent};
 
@@ -9,7 +10,7 @@ use crate::AppState;
 
 /// 保存した位置と大きさに戻す。どの画面にも入らない位置なら、初期の大きさのまま。
 pub fn restore<R: Runtime>(window: &WebviewWindow<R>, state: &AppState) {
-    let Some(geometry) = state.session.lock().unwrap().settings.values().window else {
+    let Some(geometry) = state.session.locked().settings.values().window else {
         return;
     };
     let scale = window.scale_factor().unwrap_or(1.0);
@@ -32,7 +33,7 @@ pub fn restore<R: Runtime>(window: &WebviewWindow<R>, state: &AppState) {
         _ => (0, 0),
     };
     let _ = window.set_position(PhysicalPosition::new(x - dx, y - dy));
-    *state.normal_geometry.lock().unwrap() = Some(WindowGeometry { maximized: false, ..geometry });
+    *state.normal_geometry.locked() = Some(WindowGeometry { maximized: false, ..geometry });
     if geometry.maximized {
         let _ = window.maximize();
     }
@@ -62,9 +63,9 @@ pub fn save_geometry<R: Runtime>(app: &AppHandle<R>) {
     };
     let state = app.state::<AppState>();
     let maximized = window.is_maximized().unwrap_or(false);
-    let normal = normal_geometry(&window).or(*state.normal_geometry.lock().unwrap());
+    let normal = normal_geometry(&window).or(*state.normal_geometry.locked());
     if let Some(geometry) = normal {
-        state.session.lock().unwrap().settings.set_window(Some(WindowGeometry { maximized, ..geometry }));
+        state.session.locked().settings.set_window(Some(WindowGeometry { maximized, ..geometry }));
     }
 }
 
@@ -72,7 +73,7 @@ pub fn on_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
     match event {
         WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
             if let Some(geometry) = normal_geometry(window) {
-                *window.state::<AppState>().normal_geometry.lock().unwrap() = Some(geometry);
+                *window.state::<AppState>().normal_geometry.locked() = Some(geometry);
             }
         }
         WindowEvent::CloseRequested { .. } => save_geometry(window.app_handle()),

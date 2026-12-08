@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::loader::{delimiter_name, load_csv, CsvFileEntry, LoadResult};
+use crate::sync::Locked;
 use crate::table::{duplicate_name_warning, numeric_scan, values_differ, Grid};
 
 /// つなげた表の中の 1 ファイル分。
@@ -208,7 +209,7 @@ pub fn load_and_combine(
                 }
                 let Some(&index) = todo.get(next.fetch_add(1, Ordering::Relaxed)) else { return };
                 let result = Arc::new(load_csv(&items[index].0.path));
-                *slots[index].lock().unwrap() = Some(result);
+                *slots[index].locked() = Some(result);
                 progress(done.fetch_add(1, Ordering::Relaxed) + 1, total);
             });
         }
@@ -351,11 +352,11 @@ mod tests {
             items.push((CsvFileEntry { number: n, path }, loaded));
         }
         let calls = Mutex::new(Vec::new());
-        let progress = |done: usize, total: usize| calls.lock().unwrap().push((done, total));
+        let progress = |done: usize, total: usize| calls.locked().push((done, total));
         let table = load_and_combine(items.clone(), &progress, &AtomicBool::new(false)).unwrap();
         let ids: Vec<&str> = (0..table.row_count()).map(|r| table.cell(r, 0)).collect();
         assert_eq!(ids, ["1", "2", "three", "4", "5"]);
-        assert_eq!(calls.lock().unwrap().iter().map(|c| c.0).max(), Some(5));
+        assert_eq!(calls.locked().iter().map(|c| c.0).max(), Some(5));
         assert!(load_and_combine(items, &|_, _| {}, &AtomicBool::new(true)).is_none());
     }
 }

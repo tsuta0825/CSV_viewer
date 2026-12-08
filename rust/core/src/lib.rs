@@ -13,6 +13,7 @@ pub mod pattern_import;
 pub mod pycsv;
 pub mod session;
 pub mod settings;
+pub mod sync;
 mod pyunicode;
 pub mod table;
 pub mod text;

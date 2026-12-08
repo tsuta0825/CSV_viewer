@@ -10,6 +10,7 @@ csv_viewer.ini
 csv_viewer.ini.old
 csv_viewer.toml
 csv_viewer.toml.broken
+csv_viewer_error.log
 csv_viewer_names.csv
 rust/target/
 rust/app/node_modules/
